@@ -1,6 +1,9 @@
 # Pages 项目配置。只有用 Wrangler 部署 Pages、或想记录输出目录时，
 # 才复制到仓库根目录并改名为 wrangler.toml。
 # Direct Upload 仍然需要：npx wrangler pages deploy <目录> --project-name <项目名>
+#
+# 用 cf（Cloudflare CLI 1.0）的项目不要用本文件：cf 不能部署旧版 Pages，
+# 迁到 Workers 请改用 templates/cloudflare.config.ts。
 
 name = "替换成项目名"
 pages_build_output_dir = "./dist"

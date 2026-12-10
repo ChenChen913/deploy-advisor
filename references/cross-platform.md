@@ -30,6 +30,8 @@ Windows 上如果只能用 PowerShell，Wrangler 命令本身可以跑；但本�
 
 `--device` 的验证地址是 `https://dash.cloudflare.com/oauth2/device`，验证码 5 分钟内有效。需要较新的 Wrangler；如果命令不认识 `--device`，先升级 Wrangler，或直接用 API Token。
 
+**cf 项目**（有 `cloudflare.config.ts`）用 `cf auth login`，桌面会开浏览器，远程/无头用 `cf auth login --no-browser`（打印链接，不依赖 localhost 回调）。`cf` 的凭据与 wrangler 互相独立，也没有 `--device` 这一步；CI 同样用 `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`。切账号用命名 profile：`cf auth create <name>` + `cf auth activate <name>`。
+
 ## 3. 终端语法差异
 
 | 用途 | Git Bash / macOS / Linux | Windows PowerShell |
@@ -97,7 +99,7 @@ export CLOUDFLARE_ACCOUNT_ID="..."
 npx wrangler deploy
 ```
 
-CI 里不要跑 `wrangler login`；它是交互式 OAuth，不适合无头环境。
+CI 里不要跑 `wrangler login`；它是交互式 OAuth，不适合无头环境。cf 项目同理：不要跑 `cf auth login`，用 Token + Account ID，并建议 `CF_SEND_TELEMETRY=false`；cf 的部署命令是 `cf deploy --prebuilt`（URL 在 stderr）。
 
 ## 8. 技能目录的安装差异
 

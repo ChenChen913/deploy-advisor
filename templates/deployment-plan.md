@@ -48,7 +48,8 @@
 |---|---|---|
 | 目标平台 | {{Cloudflare Pages / Workers / GitHub Pages / Vercel Hobby / Vercel Pro / Netlify / Render}} | {{适配度评估和首选理由}} |
 | Cloudflare 产品（如适用） | {{Pages / Workers}} | {{一两个决定性事实；非 Cloudflare 目标写“不适用”}} |
-| 部署方式 | {{Git / Direct Upload / wrangler / Workers Builds / 平台 Git 集成}} | {{...}} |
+| 部署方式 | {{Git / Direct Upload / wrangler / cf / Workers Builds / 平台 Git 集成}} | {{...}} |
+| 部署 CLI | {{wrangler / cf}} | {{按项目现有配置判定；cf 只能部署 Workers，Pages 必须用 wrangler}} |
 | 是否迁后端 | {{否 / 是，范围}} | {{...}} |
 | GitHub Pages 备用 | {{保留 / 不保留}} | {{...}} |
 | 索引策略 | {{主站 self-canonical，备用站 noindex / 其他；Cloudflare 与 GitHub Pages 并存时必须二选一}} | {{...}} |
@@ -60,6 +61,7 @@
 | {{vite.config.ts}} | {{base: "/"}} | 低 |
 | {{_headers}} | {{给 pages.dev 加 noindex}} | 低 |
 | {{wrangler.jsonc}} | {{assets + not_found_handling}} | 低 |
+| {{cloudflare.config.ts}} | {{worker.name + assets.directory（仅 cf 项目，需用户同意再创建）}} | 中：cf 会自动改写项目文件 |
 | {{...}} | {{...}} | {{...}} |
 
 不要动：{{必须保持原样的文件/workflow}}。
@@ -74,10 +76,10 @@
 {{npm run build}}
 
 # 产物检查
-node "<技能目录>/scripts/check-build.mjs" --dir "{{输出}}" --mode "{{static|ssg|spa|ssr}}" [--plan free|paid] [--target pages|workers] [--wrangler-version 4.34.0] [--pages-wrangler-major 4]
+node "<技能目录>/scripts/check-build.mjs" --dir "{{输出}}" --mode "{{static|ssg|spa|ssr}}" [--plan free|paid] [--target pages|workers] [--cli cf|wrangler] [--wrangler-version 4.34.0] [--pages-wrangler-major 4]
 
 # 部署（先预览）
-{{npx wrangler pages deploy ... | npx wrangler deploy}}
+{{npx wrangler pages deploy ... | npx wrangler deploy | cf deploy --prebuilt | cf previews deploy --preview-name <名字>}}
 ```
 
 ## 环境变量与密钥
@@ -85,7 +87,7 @@ node "<技能目录>/scripts/check-build.mjs" --dir "{{输出}}" --mode "{{stati
 | 名称 | 放哪 | 生产 | 预览 |
 |---|---|---|---|
 | {{API_BASE_URL}} | {{Pages 变量 / Worker 变量}} | {{...}} | {{...}} |
-| {{SECRET}} | {{wrangler secret}} | 已设 | 已设 |
+| {{SECRET}} | {{wrangler secret | cf deploy --secrets-file}} | 已设 | 已设 |
 
 绝不提交：`.env`、`.dev.vars`、Token。
 

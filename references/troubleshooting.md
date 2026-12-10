@@ -7,6 +7,15 @@
 | 现象 | 最可能原因 | 修法 | 验证 |
 |---|---|---|---|
 | `wrangler` 说未认证 | 没登录 / 没 Token | `npx wrangler login`，或设 `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | `npx wrangler whoami` |
+| `wrangler whoami` 正常，`cf` 却说未认证 | cf 与 wrangler 的凭据**互相独立** | `cf auth login`，或给 cf 设 `CLOUDFLARE_API_TOKEN` | `cf auth whoami` |
+| `cf auth whoami` 退出码 0，部署仍失败 | cf 未登录时**退出码也是 0**；要看输出里的 `authenticated` | 看 `accounts` 是否非空、`tokenValid` 是否 null | `cf auth whoami` 的 JSON |
+| `cf pages deploy` 报 `Legacy Pages is not supported` | cf 1.0 不能部署旧版 Pages | Pages 用 `npx wrangler pages deploy`；要 cf 就等于迁到 Workers（`cf deploy`） | 命令输出 |
+| `cf deploy` 报账号不一致 | `CLOUDFLARE_ACCOUNT_ID` 与 Build Output 记录的 `accountId` 不同 | 固定 `CLOUDFLARE_ACCOUNT_ID` 或重新构建 | 重跑部署 |
+| `cf deploy --prebuilt` 报 mode 不匹配 | `--mode` 与产物记录的 mode 不一致 | 用同一 `--mode` 重新 `cf build` | 重跑 |
+| `cf deploy` 打印 `Aborted.` 且没改动 | 非交互下破坏性命令缺 `--force` | 用户确认后再加 `--force`；不要当默认 | 重跑 |
+| 未迁移的 Wrangler 项目跑过 cf 后 `package.json` 变了 | cf 自动配置改写了项目文件 | `git status` 看改动 → 还原 → 删新生成的 `cloudflare.config.ts` 与 `.cloudflare/` → 再 `cf migrate --dry-run` | `git status` 干净 |
+| `cf` 报 Node 版本不支持 | cf 1.0 要求 `^22.23 / ^24.22 / ^26.12` | 升级 Node（不支持 Bun） | `cf --version` |
+| 找不到 `cf deploy` 的线上地址 | cf 的 URL **只写在 stderr**，stdout 是空的 | `cf deploy 2>&1 \| node "<技能目录>/scripts/parse-deploy-output.mjs"` | 拿到 `*.workers.dev` |
 | 构建报 `TS2688: Cannot find type definition file for 'xxx'` | Windows 上祖先目录（例如用户目录下的 `node_modules/@types`）里的空/损坏类型包被 TypeScript 自动包含 | 临时 tsconfig 只保留项目自己的 `typeRoots: ["./node_modules/@types"]`，跑 `npx tsc --noEmit -p tsconfig.deploy-temp.json`，再 `npx vite build`/原构建命令；完成后删除临时文件。不要直接删用户的全局 `node_modules` | `node --check` 构建脚本 + 重跑构建 |
 | 所有路径 404 | 输出目录错 / 产物为空 | 检查产物；设置正确目录 | `curl -I https://site/` |
 | 所有路径都返回首页（200） | 缺顶层 `404.html`；Cloudflare 官方：没有顶层 `404.html` 时按 SPA 处理，未知路径返回 `/`（状态码官方未写，实际回退通常 200） | 多页站补 `404.html`；HashRouter 用 static 时必须补 404；只有 BrowserRouter/history 才用 spa + 显式回退 | `verify-deployment.mjs --mode static` / `--mode spa`；见官方 [Serving Pages](https://developers.cloudflare.com/pages/configuration/serving-pages/#single-page-application-spa-rendering) |
@@ -32,11 +41,13 @@
 ## 1. 认证与权限
 
 ```bash
-npx wrangler whoami
+npx wrangler whoami   # Wrangler 项目
+cf auth whoami        # cf 项目
 gh auth status
 ```
 
-- Cloudflare 未登录：不要让用户在聊天里发 Token。让用户自己执行 `npx wrangler login`，或在本地/CI 设置 `CLOUDFLARE_API_TOKEN` 和 `CLOUDFLARE_ACCOUNT_ID`。
+- Cloudflare 未登录：不要让用户在聊天里发 Token。让用户自己执行 `npx wrangler login`（wrangler 项目）或 `cf auth login`（cf 项目），或在本地/CI 设置 `CLOUDFLARE_API_TOKEN` 和 `CLOUDFLARE_ACCOUNT_ID`。
+- **两套 CLI 的登录互不通用**：wrangler 正常不代表 cf 能用。cf 的 `whoami` 未登录时退出码仍是 0，必须看 JSON 里的 `authenticated`、`accounts`、`tokenValid`（`references/cf-cli.md` §5）。
 - GitHub 未登录：只影响仓库/DNS 自动化，不影响 `wrangler` 部署。
 - Git 集成需要 GitHub 仓库管理员权限，以及开通 Pages 的 Cloudflare 账号。
 
@@ -135,9 +146,28 @@ Cloudflare 官方 [Serving Pages](https://developers.cloudflare.com/pages/config
 - R2 浏览器访问需要 CORS，以及 public bucket 或自定义域名。
 - 生产迁移必须先备份并得到明确确认。
 
+## 11. cf 专项（1.0 GA）
+
+**先判断题面**：项目有 `cloudflare.config.ts` 才是 cf 项目；只有 `wrangler.*` 时 cf 只该用于资源类命令。
+
+**被自动配置改写了项目文件**（最危险的一种，因为它不报错）：
+
+1. `git status` 看改了什么（`package.json`、lockfile、`vite.config.ts`、新生成的 `cloudflare.config.ts` / `wrangler.config.ts`、`.cloudflare/`）。
+2. 逐项还原被改的文件；删掉 cf 新生成的配置与 Build Output 目录。
+3. 重新确认方向：要继续用 Wrangler → 以后别在这个项目跑 `cf dev/build/deploy`；要迁 cf → 先 `cf migrate --dry-run`，确认差异再迁移。
+
+**部署成功但打不开**：
+
+- URL 在 stderr，不在 stdout；先确认取到的是 `https://<name>.<subdomain>.workers.dev`，再用 `verify-deployment.mjs` 真实请求。
+- `cf deploy <目录>` 上传的是 **Workers Static Assets**，行为与旧版 Pages 不同：`_headers` / `_redirects` 仍支持，但 SPA 回退要用配置里的 `not_found_handling`，不要照搬 Pages 的隐式 SPA 行为。
+- 默认 `.assetsignore` 会跳过 `.env*`、`node_modules`、`.git`、`.cloudflare`、`cloudflare.config.ts`、`package.json` 等；如果页面引用的文件「明明在目录里却 404」，先查它是不是被默认规则跳过了。
+
+**`cf build` 报 `No Cloudflare dev server is installed`**：项目没装 `@cloudflare/vite-plugin` 或 `wrangler`。纯静态站不需要 `cf build`，直接 `cf deploy <目录>`。
+
 ## 来源
 
 - Pages 调试：https://developers.cloudflare.com/pages/configuration/debugging-pages/
+- cf 项目与部署：https://developers.cloudflare.com/cf/projects/
 - Pages 已知问题：https://developers.cloudflare.com/pages/platform/known-issues/
 - Workers 限制：https://developers.cloudflare.com/workers/platform/limits/
 - D1 限制：https://developers.cloudflare.com/d1/platform/limits/

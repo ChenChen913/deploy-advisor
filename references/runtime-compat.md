@@ -69,7 +69,7 @@ node "<技能目录>/scripts/probe.mjs"          # 默认只读
 
 - 套餐 / 订阅：控制台 `Manage Account → Billing → Subscriptions`。
 - R2 是否开通：控制台 `Storage & databases → R2`，或 `npx wrangler r2 bucket list`（返回权限/订阅错误即未开通）。
-- 账号是谁：`npx wrangler whoami`；Account ID 在 `Account Home` 搜 “Copy account ID”。
+- 账号是谁：`npx wrangler whoami`（cf 项目用 `cf auth whoami`，它默认输出 JSON 且**未登录时退出码仍是 0**，见 `references/cf-cli.md`）；Account ID 在 `Account Home` 搜 “Copy account ID”。
 - 需要 API 自动化时，用带 `Account Settings`/`Workers Scripts` 读权限的 API Token；Token 只放环境变量，不要写进文件或聊天。
 
 ## 4. 构建环境也是选型条件

@@ -17,7 +17,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { stripJsComments, stripHashComments, parseJsonc, tomlField, tomlHasKey, jsTopLevelValue } from "./config-scan.mjs";
+import { stripJsComments, stripHashComments, parseJsonc, tomlField, tomlHasKey, jsTopLevelValue, objectPathString, objectPathHasKey } from "./config-scan.mjs";
 
 const SCHEMA_VERSION = 2;
 const argv = process.argv.slice(2);
@@ -299,10 +299,65 @@ const wrangler = wranglerFile ? {
   },
 } : null;
 
+// cf（Cloudflare CLI 1.0）的项目配置：TypeScript 的 cloudflare.config.ts。
+// 只做静态文本读取，**绝不执行**该文件。函数式配置（defineConfig(({ mode }) => ...)）
+// 无法可靠静态确认字段，字段级证据只能算 unknown，不能据此断定产物目录。
+const CF_CONFIG_FILES = ["cloudflare.config.ts", "cloudflare.config.mts", "cloudflare.config.js", "cloudflare.config.mjs"];
+const cfConfigFile = firstExisting(CF_CONFIG_FILES);
+const cfConfigRaw = cfConfigFile ? read(path.join(root, cfConfigFile)) || "" : "";
+const cfConfigText = stripJsComments(cfConfigRaw);
+const cfFunctionForm = /defineConfig\s*\(\s*(?:async\s*)?(?:\(\s*[^)]*\)\s*=>|function\b)/.test(cfConfigText);
+const cfConfig = cfConfigFile ? {
+  file: cfConfigFile,
+  functionForm: cfFunctionForm,
+  worker: {
+    name: objectPathString(cfConfigText, ["worker", "name"]),
+    compatibilityDate: objectPathString(cfConfigText, ["worker", "compatibilityDate"]),
+    assetsDirectory: objectPathString(cfConfigText, ["worker", "assets", "directory"]),
+    hasMain: objectPathHasKey(cfConfigText, ["worker", "main"]),
+  },
+  accountId: objectPathString(cfConfigText, ["accountId"]),
+  hasPagesBlock: objectPathHasKey(cfConfigText, ["pages"]),
+  fieldsConfidence: cfFunctionForm ? "unknown" : "inferred",
+} : null;
+const cfBuildOutput = exists(path.join(root, ".cloudflare", "output")) ? ".cloudflare/output" : null;
+
+// 项目该用哪个 CLI：只看配置文件的存在性（内容判定在下面 target/风险里）。
+// 官方规则：有 Wrangler 配置就继续用 Wrangler；否则用 cf。两者并存视为已迁移，
+// 但必须提示冲突——两套配置与两套凭据互不通用。
+const cliFileState = cfConfigFile && wranglerFile
+  ? "both"
+  : cfConfigFile
+    ? "cf-config"
+    : wranglerFile
+      ? "wrangler-only"
+      : "none";
+const cli = {
+  recommended: cliFileState === "wrangler-only" ? "wrangler" : "cf",
+  state: cliFileState,
+  migrateRequired: cliFileState === "wrangler-only",
+  conflicts: cliFileState === "both"
+    ? ["同时存在 wrangler 配置与 cloudflare.config.ts：两套配置可能互相覆盖，凭据也互相独立；先确认哪一套是现行生效的"]
+    : [],
+  basis: cliFileState === "both"
+    ? [`存在 ${wranglerFile} 与 ${cfConfigFile}`]
+    : cliFileState === "cf-config"
+      ? [`存在 ${cfConfigFile}（cf 的项目配置）`]
+      : cliFileState === "wrangler-only"
+        ? [`只存在 ${wranglerFile}，没有 cloudflare.config.ts`]
+        : ["既没有 wrangler.jsonc/toml，也没有 cloudflare.config.ts"],
+  // 状态本身由文件存在性直接证明；字段内容的可信度另见 cfConfig.fieldsConfidence。
+  confidence: "confirmed",
+  forbiddenCommands: cliFileState === "wrangler-only"
+    ? ["cf dev", "cf build", "cf deploy", "cf previews deploy", "cf init"]
+    : [],
+};
+
 // 显式 wrangler 配置是部署产物的最强证据：优先于框架默认值，避免值来自配置、
 // 证据来源却写成框架默认（或反过来）的自相矛盾。
 const wranglerOutputDir = wrangler?.pagesBuildOutputDir || wrangler?.assetsDirectory || null;
-const resolvedOutputDir = wranglerOutputDir || outputDir || null;
+const cfOutputDir = cfConfig?.worker?.assetsDirectory || null;
+const resolvedOutputDir = wranglerOutputDir || cfOutputDir || outputDir || null;
 
 const isNoisePath = (f) => relToRoot(f).split("/").some((part) => ["node_modules", "tests", "test", "scripts", "docs", ".github", ".wrangler", "dist", "dist-web", "out", "build", "_site", "coverage"].includes(part));
 const srcFiles = walkFiles(path.join(root, "src"), 6, [], 1)
@@ -448,6 +503,19 @@ if (spaRouting === "mixed") risks.push("同时检测到 hash 与 history 路由�
 if (spaRouting === "unknown" && kind === "spa") risks.push("未识别出客户端路由类型，验收模式为 unknown：HashRouter 用 --mode static + 404.html，BrowserRouter/history 用 --mode spa + fallback；不要默认 spa。");
 if (spaRouting && kind !== "spa") risks.push(`检测到客户端路由依赖但项目类型按 ${kind} 识别（常见于 Vue CLI/Angular/webpack 等未被框架识别的构建）；请人工确认这是 SPA，并按 ${spaRouting} 选择验收模式。`);
 
+if (cliFileState === "wrangler-only") {
+  risks.push(`${wranglerFile} 是 Wrangler 配置：继续用 wrangler 做 dev/build/deploy。不要在这个项目里跑 cf dev/build/deploy —— cf 1.0 会生成忽略 Wrangler 的新配置，并可能改写 package.json / lockfile / vite.config.ts，CI 或无终端时不询问直接改。`);
+}
+if (cfConfig && cfConfig.functionForm) {
+  risks.push(`${cfConfigFile} 是函数式配置（defineConfig(({ mode }) => ...)）：字段无法静态确认；部署前用 cf build --dry-run 或人工核对产物目录，不要把推断值当确认值。`);
+}
+if (cfBuildOutput) {
+  risks.push(`存在 ${cfBuildOutput}：说明用过 cf build；cf deploy --prebuilt 会部署这里记录的产物，可能已过期。部署前重新构建，别直接 prebuilt。`);
+}
+if (cliFileState === "both") {
+  risks.push(`同时存在 ${wranglerFile} 和 ${cfConfigFile}：先确认以哪一套为准；cf 与 wrangler 的登录凭据互相独立，混用会出现「本机明明登录了却部署失败」。`);
+}
+
 // 目标：只给候选。最终由 DNS、部署方式和未来后端需求决定。
 const decideBy = ["域名 NS 是否在 Cloudflare（Workers 要求 NS 托管，Pages 的子域可用外部 CNAME）", "是否要零配置 git push 部署", "以后是否需要 Cloudflare 侧后端（D1/DO/Queues/Cron）"];
 const target = (() => {
@@ -471,6 +539,15 @@ const target = (() => {
   }
   if (wrangler?.bindings.durableObjects || wrangler?.bindings.queues) {
     return { candidates: ["workers"], suggested: "workers", confidence: "high", basis: ["wrangler 配置使用了 Durable Objects 或 Queues，Pages Functions 没有这些能力"], decideBy: [] };
+  }
+  if (cfConfigFile && (cfConfig?.worker?.hasMain || cfConfig?.worker?.assetsDirectory || wrangler === null)) {
+    return {
+      candidates: ["workers"],
+      suggested: "workers",
+      confidence: "high",
+      basis: [`${cfConfigFile} 是 cf 的项目配置：cf deploy 部署的是 Worker，静态目录也按 Workers Static Assets 上传（cf 1.0 不支持部署旧版 Pages）`],
+      decideBy: ["如果仍要留在旧版 Pages：保留 wrangler 配置并用 wrangler 部署；cf 只会把它迁到 Workers"],
+    };
   }
   if (exists(path.join(root, "functions")) || exists(path.join(root, "_worker.js"))) {
     return {
@@ -517,10 +594,12 @@ const suggestedMode = (() => {
 
 const unknowns = [
   "DNS 托管在哪、域名是否使用 Cloudflare 的 NS",
-  "Cloudflare 账号、API Token 和 wrangler 登录状态",
+  "Cloudflare 账号、API Token，以及 cf 与 wrangler 各自的登录状态（两者凭据独立）",
   "生产密钥及其真实值",
   "用户是否要保留 GitHub Pages 作为独立备用站",
 ];
+if (cliFileState === "both") unknowns.push("哪一套 Cloudflare 配置是现行生效的（wrangler 配置与 cloudflare.config.ts 并存）");
+if (cfConfig && cfConfig.functionForm) unknowns.push("cloudflare.config.ts 的实际字段（函数式配置，静态读取不可靠）");
 if (framework === "unknown") unknowns.push("框架类型（未识别）");
 if (!resolvedOutputDir) unknowns.push("构建产物目录（未能确认）");
 if (buildOutputAmbiguous) unknowns.push("构建命令与输出目录的对应关系（存在多个 build 脚本或条件 outDir；当前为推断，需构建后核对）");
@@ -550,8 +629,8 @@ const evidence = {
   ),
   outputDir: ev(
     resolvedOutputDir,
-    wranglerOutputDir || (viteOut && !buildOutputAmbiguous) ? "confirmed" : resolvedOutputDir ? "inferred" : "unknown",
-    wrangler?.pagesBuildOutputDir ? `${wrangler.file} 的 pages_build_output_dir` : wrangler?.assetsDirectory ? `${wrangler.file} 的 assets.directory` : viteOut ? "vite.config 的 build.outDir" : buildOutputAmbiguous ? "Vite 动态/条件配置无法唯一确认，按构建脚本或框架默认值推断" : htmlRoot ? "唯一的 index.html 所在目录" : "框架默认输出目录"
+    wranglerOutputDir || (viteOut && !buildOutputAmbiguous) || cfOutputDir ? "confirmed" : resolvedOutputDir ? "inferred" : "unknown",
+    wrangler?.pagesBuildOutputDir ? `${wrangler.file} 的 pages_build_output_dir` : wrangler?.assetsDirectory ? `${wrangler.file} 的 assets.directory` : cfOutputDir ? `${cfConfigFile} 的 worker.assets.directory（静态读取）` : viteOut ? "vite.config 的 build.outDir" : buildOutputAmbiguous ? "Vite 动态/条件配置无法唯一确认，按构建脚本或框架默认值推断" : htmlRoot ? "唯一的 index.html 所在目录" : "框架默认输出目录"
   ),
   packageManager: ev(
     manager,
@@ -607,8 +686,11 @@ const result = {
     likelyProjectSite: Boolean(cname) && Boolean(gitRemote) && !/^[^/]+\.github\.io$/.test(repoName || ""),
   },
   cloudflare: {
-    configured: Boolean(wranglerFile),
+    configured: Boolean(wranglerFile) || Boolean(cfConfigFile),
     wrangler,
+    cf: cfConfig,
+    cli,
+    buildOutput: cfBuildOutput,
     functionsDir: exists(path.join(root, "functions")),
     workerJs: exists(path.join(root, "_worker.js")),
     headers: exists(path.join(root, "_headers")),
@@ -636,6 +718,12 @@ const result = {
       ? "路由/验收模式未确认：先人工确认是 HashRouter（static + 404.html）还是 BrowserRouter/history（spa + fallback），不要默认选 spa；确认后再跑 check-build --mode <...>。"
       : `本地构建后，用 scripts/check-build.mjs --mode ${suggestedMode} 检查输出目录。`,
     "按选定的目标读 references/deployment-workflows.md。",
+    ...(cliFileState === "wrangler-only"
+      ? ["这个项目是 Wrangler 项目：dev/build/deploy 继续用 wrangler；要迁移到 cf 时先跑 cf migrate --dry-run 看差异，确认后再迁移。"]
+      : []),
+    ...(cliFileState === "none"
+      ? ["没有 Cloudflare 配置：cf 可以用 cf init . 生成配置（会写文件、装依赖，需用户同意）；不想改动项目就用手工配置模板。"]
+      : []),
   ],
 };
 
@@ -656,7 +744,8 @@ if (human) {
   if (t.decideBy.length) console.log(`    待确认   ${t.decideBy.join("；")}`);
   if (p.workspaces.length) console.log(`  子应用     ${p.workspaces.map((w) => `${w.path}${w.hasBuild ? "" : "(无 build)"}`).join("、")}`);
   console.log(`  GH Pages   ${result.githubPages.configured ? "configured" : "no"}${result.githubPages.cname ? ` (${result.githubPages.cname})` : ""}`);
-  console.log(`  CF 配置    ${result.cloudflare.configured ? result.cloudflare.wrangler.file : "no"}`);
+  console.log(`  CF 配置    ${result.cloudflare.configured ? (result.cloudflare.wrangler?.file || result.cloudflare.cf?.file) : "no"}`);
+  console.log(`  CLI        ${result.cloudflare.cli.recommended}（${result.cloudflare.cli.state}）${result.cloudflare.cli.migrateRequired ? " — Wrangler 项目：禁止 cf dev/build/deploy" : ""}`);
   if (risks.length) {
     console.log("\n风险：");
     risks.forEach((r) => console.log(`  - ${r}`));

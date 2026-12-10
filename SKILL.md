@@ -19,10 +19,11 @@ agent_created: true
 | 条件 | 是否必须 | 怎么检查 | 缺失时怎么办 |
 |---|---|---|---|
 | Cloudflare 账号 | 必须 | 浏览器登录 `dash.cloudflare.com` | 去 `dash.cloudflare.com/sign-up` 注册；只需邮箱、密码、邮箱验证 |
-| 登录态 | 必须 | `npx wrangler whoami` | 本地 `npx wrangler login`（交互式，需在约 2 分钟内完成 Allow；不要挂后台无人值守）；远程/容器用 `--device`；CI 用 API Token |
+| 登录态 | 必须 | `npx wrangler whoami`（cf 项目用 `cf auth whoami`） | 本地 `npx wrangler login`（交互式，需在约 2 分钟内完成 Allow；不要挂后台无人值守）；远程/容器用 `--device`；CI 用 API Token。cf 项目用 `cf auth login`，**两套 CLI 凭据不通用**，且 `cf` 未登录时 `whoami` 退出码仍是 0，要看输出的 `authenticated` |
 | Account ID | API Token / CI 必须 | 控制台搜索 “Copy account ID”，或 Workers & Pages → Account Details | 复制后放进 `CLOUDFLARE_ACCOUNT_ID` |
 | Node.js | 必须 | `node -v` | 脚本本身最低 Node 18；完整部署建议 **22+**（Wrangler 只支持 Current / Active / Maintenance，22 是当前仍在维护的最老 LTS） |
 | Wrangler | 必须 | `npx wrangler --version` | 项目内 `npm i -D wrangler@latest`，或直接用 `npx wrangler` |
+| Cloudflare CLI（`cf`） | 只有 cf 项目需要 | `cf --version` | `npm i -g cf`；Node 需 `^22.23 / ^24.22 / ^26.12`；**cf 与 wrangler 不混用**，细节见 `references/cf-cli.md` |
 | Git | 必须 | `git --version` | 装 Git；Windows 推荐 Git for Windows（自带 Git Bash） |
 | 域名 / DNS | 只有绑自定义域名才需要 | 域名的 NS 在哪、是否有 CAA | Pages 的 apex 需要 NS 在 Cloudflare；子域可用外部 CNAME；Workers 必须 NS 在 Cloudflare |
 | R2 订阅 | 只有用 R2 才需要 | 控制台 Storage & databases → R2 | 首次使用要走一次 checkout（免费额度也需开通） |
@@ -31,7 +32,7 @@ agent_created: true
 | 账号套餐 / 订阅 | 用付费能力时必须 | Manage Account → Billing → Subscriptions | 免费计划不能用 Containers；R2 首次使用需完成一次 checkout |
 | 付款方式 | 只有付费功能才需要 | 控制台 Billing | Pages/Workers 免费额度不要求绑卡；Workers Paid、R2 超额等需要 |
 
-Cloudflare 免费计划注册流程只要求邮箱、密码和邮箱验证，官方文档没有要求绑卡。R2 是例外：首次使用需要完成一次订阅 checkout，即使只用免费额度。
+Cloudflare 免费计划注册只需要邮箱、密码和邮箱验证，官方文档没有要求绑卡；R2 是例外，首次使用要走一次订阅 checkout（免费额度也要）。
 
 详细前提、Token 权限、Account ID：`references/prerequisites.md`。
 
@@ -132,7 +133,7 @@ node "<技能目录>/scripts/probe.mjs" --repo "$PWD"
 - blocked 时不要改配置、装适配器或跑构建。给出具体下一步（`npx wrangler login`，或 `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`）；**不要让用户在聊天里粘贴 Token**。
 - `probe.mjs --timeout` 只接受 1..2147483647 的有限正整数（毫秒）；空值、非数字、负数、0、小数、超范围值会在任何网络探测/`--deploy` 之前以退出码 2 报中文用法错误，不会包装成网络失败。Cloudflare API 探测对连接类瞬时错误重试 1 次；账号/登录判定仍保持 fail-closed，不因重试放宽。
 - 登录态判定是 **fail-closed** 的（`check-env` 与 `probe` 共用 `scripts/wrangler-auth.mjs`）：`wrangler whoami` 退出码 0 但输出为空、只有 `loggedIn:false`、或没有邮箱 / Account ID / 明确登录文本时，判「无法确认」而不是已登录；`canDeploy` 不会为 true、`probe` 会 blocked。执行失败与未登录分开报告。
-- `npx wrangler deploy --temporary` 只在未登录时可用，用的是临时账号，**不能验证用户的账号、权限或套餐**，且会过期；它只能证明网络可达。
+- `wrangler deploy --temporary` 只在未登录时可用，用的是临时账号，**不能验证用户的账号、权限或套餐**，且会过期；它只能证明网络可达。`cf` 侧对应的是全局 `--temporary-account`，同样不能证明账号可用。
 - `--deploy` 会真实创建并删除一个临时 Worker，属于写操作，**必须先得到用户同意**。**部署命令成功不等于线上验证成功**：必须解析到 URL 并真实请求通过才判 `pass`；没 URL 或 URL 不可访问只会得到 `warn` / `fail`，清理失败也会单独记 `warn`；部署本身失败时确认不了是否创建过 Worker，清理记为 `skip` 并提示到控制台核对，不要写成「删除失败」，也不要断言一定没创建。部署 URL 返回 3xx 不算线上验证通过（脚本不跟随）。没有账号时不要声称已验证部署链路。
 
 接着用 10 分钟做**可行性判定**（只查文档，不写代码）：框架有没有适配器且版本匹配？ORM / 驱动能否跑在 workerd（WASM、原生模块、Node API）？体积和套餐够不够？产出「可行 / 不可行 + 依据」。三问、已知不可行组合、现行额度与成本表见 `references/runtime-compat.md`。
@@ -149,7 +150,7 @@ node "<技能目录>/scripts/probe.mjs" --repo "$PWD"
 node "<技能目录>/scripts/detect-project.mjs" "$PWD" --human
 ```
 
-默认输出 JSON；给 `--human` 得到人类可读摘要。脚本会报告：框架、静态/SPA/SSR/API、包管理器、构建命令、输出目录、base path、GitHub Pages 配置、现有 Wrangler 配置（`wrangler.toml` 与 `wrangler.json/jsonc` 都支持）、绑定、环境变量键名、PWA、子应用、锁文件、风险、未知项。存在多个 build 脚本或条件 `outDir` 时，还会输出 `project.buildCandidates` / `project.outputDirCandidates`，把 `outputDir` 标为 `inferred` 并写风险；不要把推断值当 confirmed。
+默认输出 JSON；给 `--human` 得到人类可读摘要。脚本会报告：框架、静态/SPA/SSR/API、包管理器、构建命令、输出目录、base path、GitHub Pages 配置、现有 Wrangler 配置（`wrangler.toml` 与 `wrangler.json/jsonc` 都支持）、cf 配置（`cloudflare.config.ts`）、`cloudflare.cli`（该用 cf 还是 wrangler、是否并存冲突）、绑定、环境变量键名、PWA、子应用、锁文件、风险、未知项。存在多个 build 脚本或条件 `outDir` 时，还会输出 `project.buildCandidates` / `project.outputDirCandidates`，把 `outputDir` 标为 `inferred` 并写风险；不要把推断值当 confirmed。
 
 三个字段决定你怎么用它的结论：
 
@@ -234,7 +235,7 @@ node "<技能目录>/scripts/check-env.mjs"
 
 ```bash
 node "<技能目录>/scripts/check-build.mjs" --dir "<输出目录>" --mode "<static|spa|ssg|ssr>" \
-  [--plan free|paid] [--target pages|workers] [--wrangler-version 4.34.0] [--pages-wrangler-major 4]
+  [--plan free|paid] [--target pages|workers] [--cli cf|wrangler] [--wrangler-version 4.34.0] [--pages-wrangler-major 4]
 ```
 
 **先定站点模式，再构建检查，最后用同一个模式验收。** 中间换模式，前面的结论就作废：
@@ -258,7 +259,7 @@ node "<技能目录>/scripts/check-build.mjs" --dir "<输出目录>" --mode "<st
 | `workers` | **Wrangler >= 4.34.0**（完整版本比较），不需要 Pages 环境变量 | 官方 Workers Limits：「To use the increased file count limits in Wrangler, you must use version 4.34.0 or higher」 |
 | 不传 / 无法确认 | **不放宽**，仍按 20,000 | 不知道该套用哪套条件 |
 
-证据可来自 `--wrangler-version` / `--pages-wrangler-major`、CI 环境变量或项目 `package.json`；非法版本（`4.x`、预发布标签）和只给主版本 `4` 都**不能**证明 Workers 的 >= 4.34.0。证据不足自动退回 20,000 并给 `warn`，结果里写明生效上限、目标与原因。控制台里的账号套餐与 Pages 项目设置本地看不到，仍需人工确认。详见 `references/platform-selection.md`。
+证据可来自 `--wrangler-version` / `--pages-wrangler-major`、CI 环境变量或项目 `package.json`；非法版本（`4.x`、预发布标签）和只给主版本 `4` 都**不能**证明 Workers 的 >= 4.34.0。证据不足自动退回 20,000 并给 `warn`，结果里写明生效上限、目标与原因。**cf 例外**：`--cli cf --target workers` 直接按 100,000 判（cf 路径没有 Wrangler 版本门槛）；`--cli cf --target pages` 判冲突并退回 20,000（cf 不能部署旧版 Pages）。控制台里的账号套餐与 Pages 项目设置本地看不到，仍需人工确认。详见 `references/platform-selection.md`。
 
 部署前修掉阻断项（输出目录不存在、文件数超过**当前生效上限**、单文件 > 25 MiB）。`static`/`ssg` 下缺顶层 `404.html` 是警告但影响很大：Cloudflare 官方说明没有顶层 `404.html` 时按 SPA 处理、未知路径返回 `/`（官方未写状态码，实际回退通常 200）；HashRouter 应补 404.html 并用 static 验收，BrowserRouter/history 路由才改用带显式 fallback 的 spa。构建失败按第 0 步的止损线处理，不要原样重试。
 
@@ -274,11 +275,17 @@ npx wrangler pages deploy "<输出目录>" --project-name "<项目名>"
 
 # Workers + 静态资源
 npx wrangler deploy
+
+# cf 项目（有 cloudflare.config.ts）：产物先构建，再部署；URL 只在 stderr
+cf deploy --prebuilt        # 或 cf deploy "<输出目录>"（纯静态直传）
+cf deploy 2>&1 | node "<技能目录>/scripts/parse-deploy-output.mjs"
 ```
 
 规则：
 
 - 已有脚本/workflow 能正常部署时，复用它。
+- **部署命令按项目现有配置分流**：有 `cloudflare.config.ts` 用 `cf`；只有 `wrangler.*` 用 `wrangler`；一个项目只用一套，不要混跑。**`cf pages deploy` 不可用**（1.0 报 `Legacy Pages is not supported`），Pages 目标必须用 wrangler。
+- **不要在没有 cf 配置的 Wrangler 项目里跑 `cf dev/build/deploy`**：cf 会自动改写 `package.json`、`tsconfig`、框架配置并生成新配置文件，CI 下不询问。迁移要先 `cf migrate --dry-run`。
 - **Pages Direct Upload 前先 `cd` 目标项目根目录**，并用 wrangler 输出的实际 `*.pages.dev` 地址验收；项目名不保证等于默认域名（可能带随机后缀）。
 - 不要新建第二条部署路径和现有流程打架。
 - Pages 的 Direct Upload **不可逆**；在 Git 集成和它之间做选择前先确认。
@@ -325,15 +332,10 @@ node "<技能目录>/scripts/verify-deployment.mjs" --url "<部署地址>" --mod
 - **不读取、不写入密钥值。** 只记环境变量键名；DNS、自定义域名、数据库和删除操作没有用户确认就不执行。
 - **现有部署健康时优先不迁移。** 没有具体问题、没有验收方案、没有回滚方案的迁移，首选结论应是保留现平台。
 - **商业项目不得使用 Vercel Hobby。** Hobby 仅个人非商业；商业项目用 Pro 或允许商业用途的平台。Pages 与 Workers 是独立产品，不能把 Pages 的 SSR 理由写成 Workers。
-- **迁移先双活。** 目标预览未通过验收，不切 DNS、不删源平台；DNS / 域名 / 数据库 / 删除必须确认。
+- **迁移先双活，前端迁了不等于后端要迁。** 目标预览未通过验收，不切 DNS、不删源平台；DNS / 域名 / 数据库 / 删除必须确认；默认只迁前端。
 - **允许得出「不建议迁移」的结论。** 运行时硬冲突时，给换依赖 / 换方案 / 换平台的代价，别闷头试。
-- **本地 `wrangler dev` 跑通 ≠ 线上跑通。** 体积上限、TLS/TCP、冷启动、真实 Secrets、本地数据库都不同。
-- **`wrangler deploy --temporary` 用的是临时账号。** 不能验证用户的账号、权限或套餐。
-- **额度与价格查官方现行页面。** 旧资料里的 3 MB / 10 MB 脚本上限、1,000 子请求都已过时。
-- **前端迁了不等于后端要迁。** 默认只迁前端。
-- **新站稳定前不要删 GitHub Pages。**
-- **`github.io` 301 到自定义域名，就不是备用站。** 必须直接请求确认。
-- **`noindex` 不影响访问。** 不要以“备用站要能用”为理由去掉它。
+- **本地 `wrangler dev` / `cf dev` 跑通 ≠ 线上跑通。** 体积上限、TLS/TCP、冷启动、真实 Secrets、本地数据库都不同；`--temporary` / `--temporary-account` 用的是临时账号，不能验证用户的账号、权限或套餐；额度与价格查官方现行页面（旧资料里的 3 MB / 10 MB 脚本上限、1,000 子请求都已过时）。
+- **`noindex` 不影响访问**，不要以“备用站要能用”为理由去掉它；但 **`github.io` 301 到自定义域名就不是备用站**，必须直接请求确认。
 - **Pages 静态资源默认 `Access-Control-Allow-Origin: *`。** 需要收紧时用 `_headers`；Functions 必须在代码里处理 CORS，包括 `OPTIONS`。`ACAO: *` 是否有效取决于**请求的 credentials mode**，不是服务器有没有回 `ACAC: true`；带凭据时 `ACAO: *` 无效，`Allow-Methods` / `Allow-Headers` 的 `*` 也不是通配符，`Authorization` 必须显式列出。
 - **资源返回 3xx 不等于资源可用。** 验收用 `redirect: "manual"`，必须跟随到最终 2xx 才算通过；跨主机重定向要记录最终地址并人工确认，循环要判失败。
 - **304 Not Modified 不是重定向。** 它不进入重定向链，也不会因为缺少 Location 被报成无效重定向；主站 304 判失败、`/index.html` 304 不能证明收敛到 `/`、资源 304 判失败且不进 `redirects`。其他少见 3xx（如 300）既不跟随也不判通过，单独分类并交人工确认。
@@ -346,20 +348,17 @@ node "<技能目录>/scripts/verify-deployment.mjs" --url "<部署地址>" --mod
 - **退出码 0 不等于成功，缺证据不等于通过。** 登录态、部署验证、CORS 预检、SPA 回退、资源引用都按 fail-closed 处理：没有可验证证据时最多 `warn`，不能判 `pass`；`canDeploy`/`ready` 只认正向证据。
 - **资源引用只认子资源属性。** `src`（只对 img/script/iframe/embed/video/audio/source/track/input）、`poster`（只对 video）、`srcset`（只对 img/source，按 WHATWG 算法拆候选）、`<object data>`、`<link href>` 才是资源；导航链接、canonical、`<base>` 不探测。`finalUrl` 不能指向从未请求过的地址；跨源目标只记录不请求。
 - **HTML 的状态有明确边界，不能靠“看起来像”判断。** HTML 命名空间的非空元素写成 `<div/>` 不会关闭（self-closing 只对 void/foreign 元素生效）；EOF 未完成开始标签按浏览器丢弃，不产生元素也不并入文本；外域结束标签回退 HTML 时会在 table/select 等 scope 边界停止，浏览器丢弃的 table-internal 标签不进入祖先栈。 script data 有 escaped/double-escaped（`<!--<script></script>-->` 内层 `</script>` 不关闭）；DOCTYPE public/system 标识符里的 `>` 按规范 abrupt 结束 DOCTYPE；SVG/MathML 用命名空间栈（foreignObject/desc/title/MathML 文本集成点、annotation-xml、breakout、HTML 祖先结束标签、template 隔离）；集成点内部的 `<link>` 才是 HTML 元素。`tests/fixtures/html5-oracle.json` 用真实 Chrome/Edge DOM facts 锁这些边界，有浏览器时可跑 `node tests/browser-diff.mjs`。
-- **缺少 `404.html` 会触发 Pages 的默认 SPA 行为**（官方：按 SPA 处理，未知路径返回 `/`；官方未写状态码，实际通常 200）。这对 BrowserRouter SPA 是预期，对多页站和 HashRouter 是故障；先定模式再判断，不要一刀切。
-- **同一个站点，模式选错会得出相反结论。** `check-build` 和 `verify-deployment` 必须用同一个 `--mode`，报告里写明用了哪个。
+- **同一站点模式选错会得出相反结论，缺 `404.html` 又会触发 Pages 的默认 SPA 行为**（官方：按 SPA 处理，未知路径返回 `/`；状态码官方未写，实际通常 200）。前者要求 `check-build` 和 `verify-deployment` 用同一个 `--mode` 并在报告里写明；后者对 BrowserRouter SPA 是预期，对多页站和 HashRouter 是故障，先定模式再判断，不要一刀切。
+- **部署 CLI 跟着项目配置走，不跟着版本号走。** 有 `cloudflare.config.ts` → cf；只有 `wrangler.*` → wrangler；两者并存先确认哪套生效。cf 1.0 GA 不等于「该把 Wrangler 项目切过去」：cf 不能部署旧版 Pages，切 cf 等于迁到 Workers。cf 的登录态、遥测（默认开启）、`.env` 自动读取都独立于 wrangler，判定用 `scripts/cf-auth.mjs`，不要复用 wrangler 的结论。
+- **`cf deploy` 的 URL 在 stderr，stdout 是空的。** 必须用 `scripts/parse-deploy-output.mjs` 取地址，拿到后仍要走第 6 步真实 HTTP 验收。
 - **`_headers` / `_redirects` 必须在产物根目录**，不是仓库根目录。
 - **不要随手加自定义缓存**，除非文件名带内容哈希且用户接受代价。
 
 ## 六、失败处理
 
-- **构建失败** → 看真实报错；查 Node 版本、锁文件、框架适配器。不要原样重试；连续 2 次或 15 分钟无进展就按止损线换路径（优先 Git 集成 / Workers Builds 在平台构建）。
-- **部署失败** → 读 `references/troubleshooting.md`；查认证、项目名、文件限制、账号是否开通 Pages/Workers。
-- **所有路径 404** → 输出目录错了或产物为空；检查产物。
-- **子页面显示首页** → 缺 `404.html`，或 SPA 回退过宽。
-- **静态资源 404** → 构建里写死了 `/repo/`；用 `/` 重新构建。
-- **自定义域名 522 / 证书 pending** → 域名没有先在 Pages 添加、DNS 顺序错误、CAA 阻止签发。
-- **CORS 报错** → 查重复 ACAO、`*` 配凭证、缺 `Vary: Origin`、Functions 没处理 `OPTIONS`。
+- **构建或部署失败** → 看真实报错并读 `references/troubleshooting.md`：查 Node 版本、锁文件、框架适配器，以及认证、项目名、文件限制、账号是否开通产品；不要原样重试，连续 2 次或 15 分钟无进展就按止损线换路径（优先 Git 集成 / Workers Builds 在平台构建）。
+- **所有路径 404 / 子页面显示首页 / 静态资源 404** → 依次查：输出目录错或产物为空；缺 `404.html` 或 SPA 回退过宽；构建里写死了 `/repo/` 前缀（用 `/` 重新构建）。
+- **自定义域名 522 / 证书 pending / CORS 报错** → 域名没有先在 Pages 添加、DNS 顺序错误、CAA 阻止签发；或重复 ACAO、`*` 配凭证、缺 `Vary: Origin`、Functions 没处理 `OPTIONS`。
 - **非 Cloudflare 平台部署失败** → 按该平台构建日志和官方文档排查；本技能的脚本只做评估和 HTTP 验收，不声称自动部署。不要用 Cloudflare 的 `_headers` / `_redirects` 规则解释其他平台。
 
 ## 七、参考资料
@@ -368,7 +367,8 @@ node "<技能目录>/scripts/verify-deployment.mjs" --url "<部署地址>" --mod
 
 | 文件 | 什么时候读 |
 |---|---|
-| `references/prerequisites.md` | 账号、Token、Account ID、R2 订阅、Node/Wrangler 前提 |
+| `references/prerequisites.md` | 账号、Token、Account ID、R2 订阅、Node/Wrangler/cf 前提 |
+| `references/cf-cli.md` | **cf 1.0 GA 速查**：安装、三态判定、`whoami` 的坑、项目命令表、`.assetsignore`、实测记录 |
 | `references/console-paths.md` | 登录后各功能在控制台的路径 |
 | `references/cross-platform.md` | Windows / macOS / Linux / WSL / 容器 / CI 的差异 |
 | `references/platform-selection.md` | 选 Pages 还是 Workers、域名限制、Git 集成 |
@@ -388,9 +388,9 @@ node "<技能目录>/scripts/verify-deployment.mjs" --url "<部署地址>" --mod
 | `references/seo-indexing.md` | canonical、noindex、sitemap、多入口 |
 | `references/migration-guide.md` | 完整方法、阶段、Jekyll 实战数据 |
 
-模板：`templates/deployment-plan.md`、`templates/deployment-report.md`、`templates/migration-plan.md`、`templates/migration-report.md`、`templates/wrangler.workers.jsonc`、`templates/wrangler.pages.toml`。
+模板：`templates/deployment-plan.md`、`templates/deployment-report.md`、`templates/migration-plan.md`、`templates/migration-report.md`、`templates/wrangler.workers.jsonc`、`templates/wrangler.pages.toml`、`templates/cloudflare.config.ts`（仅 cf 项目，需用户同意再创建）。
 
-脚本：`scripts/probe.mjs`（链路探针）、`deploy-verdict.mjs`（探针 `--deploy` 的可测判定逻辑）、`redirect-policy.mjs`（重定向同源判定）、`net-retry.mjs`（瞬时网络错误分类，verify 重试用）、`detect-project.mjs`、`platform-matrix.mjs`（矩阵读取、校验、筛选、排序）、`select-platform.mjs`（适配度评估与多平台初选）、`migration-plan.mjs`（迁移前检查、双活五步、DNS 门、回滚、报告骨架）、`check-env.mjs`、`check-build.mjs`、`verify-deployment.mjs`。测试：`tests/run-tests.mjs`；结构自检：`tests/check-skill.mjs`（校验 frontmatter、引用路径、绝对路径残留，不依赖外部工具）。
+脚本：`scripts/probe.mjs`（链路探针）、`deploy-verdict.mjs`（探针 `--deploy` 的可测判定逻辑，含 `parseCfDeployOutput`）、`redirect-policy.mjs`（重定向同源判定）、`net-retry.mjs`（瞬时网络错误分类，verify 重试用）、`detect-project.mjs`、`platform-matrix.mjs`（矩阵读取、校验、筛选、排序）、`select-platform.mjs`（适配度评估与多平台初选）、`migration-plan.mjs`（迁移前检查、双活五步、DNS 门、回滚、报告骨架）、`check-env.mjs`、`check-build.mjs`、`verify-deployment.mjs`、`cf-auth.mjs`（cf 登录态三态判定）、`cli-resolve.mjs`（本地/PATH/npx 解析 CLI）、`parse-deploy-output.mjs`（从 `cf deploy` 输出取 URL）。测试：`tests/run-tests.mjs`；结构自检：`tests/check-skill.mjs`（校验 frontmatter、引用路径、绝对路径残留，不依赖外部工具）。
 
 ## 八、输出要求
 

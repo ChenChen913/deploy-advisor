@@ -18,6 +18,18 @@ npx wrangler whoami
 
 不要打印 Token 值。`wrangler whoami` 显示账号，不显示密钥。
 
+### 1.1 `cf` 的凭证与遥测
+
+`cf` 在 1.0 GA 后成为官方默认 CLI，但它有**独立的凭证存储**，不复用 Wrangler 登录，也不支持 Global API Key：
+
+- 登录态在命名 profile 里（`cf auth list` / `create` / `activate`）。删除 profile 才算真正清掉本机凭证（`cf auth delete <name>`）。
+- 凭据优先级：`CLOUDFLARE_API_TOKEN` > `--profile` > `CLOUDFLARE_AUTH_PROFILE` > 目录绑定 profile > 默认 profile。用 `--profile` 时注意别把生产 Token 带到别人的项目目录。
+- **`.env` 会被自动读取**：`.env` / `.env.local` / `.env.<MODE>` 里的 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、`CLOUDFLARE_ZONE_ID`、`CLOUDFLARE_ACCESS_CLIENT_ID/SECRET` 等都会被 cf 拿去用。仓库里的 `.env` 必须进 `.gitignore`；不要让 Agent 打印 `.env` 内容，只报键名。
+- **遥测默认开启**（实测 `cf cli telemetry status` → `Status: Enabled`）。要关：`cf cli telemetry disable`，或每次调用 `CF_SEND_TELEMETRY=false`，`DO_NOT_TRACK` 同样生效。CI 里建议显式关闭。
+- `--force` 在不同命令上语义不同（`cf deploy --force` = 覆盖流量分配、并允许 CI 下与远端冲突的 Worker 变更）。看到 `--force` 先确认它到底放开的是什么，不要当「跳过确认」用。
+- 非交互（CI/无终端）下破坏性命令没有 `--force` 会打印 `Aborted.` 且不改动——这是保护，不要为了让 CI 过就无脑加 `--force`。
+- 部署前会校验 `CLOUDFLARE_ACCOUNT_ID` 与 Build Output 记录的 `accountId`；多账号环境必须显式固定账号，不要靠「唯一账号」推断。
+
 ## 2. GitHub Actions 权限
 
 在 workflow 或 job 上声明最小权限：
@@ -101,6 +113,9 @@ Workers 部署通常 `contents: read` 就够。
 ## 检查清单
 
 - [ ] API Token 限定单账号、最小产品权限
+- [ ] cf 项目用独立 profile 或 `CLOUDFLARE_API_TOKEN`，没有混用 wrangler 登录态
+- [ ] CI 里显式关闭 cf 遥测（`CF_SEND_TELEMETRY=false` 或 `DO_NOT_TRACK=1`）
+- [ ] `.env` 在 `.gitignore` 里，报告与日志只有键名
 - [ ] Token 放 environment secret，不放仓库 secret
 - [ ] workflow 显式声明 `permissions`
 - [ ] 第三方 Action 固定到 SHA
@@ -116,4 +131,5 @@ Workers 部署通常 `contents: read` 就够。
 
 - GitHub Actions 安全加固：https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions
 - Cloudflare API Token：https://developers.cloudflare.com/fundamentals/api/get-started/create-token/
+- cf 认证与 profile：https://developers.cloudflare.com/cf/get-started/
 - Cloudflare Access：https://developers.cloudflare.com/cloudflare-one/applications/

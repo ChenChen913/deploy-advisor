@@ -17,6 +17,7 @@ node "<技能目录>/scripts/detect-project.mjs" "$PWD" --human
 - 站点是 SPA、静态多页还是 SSR，以及对应的 `--mode`（`static` / `ssg` / `spa` / `ssr`；SSR 不走静态产物检查，直接验收）
 - `_headers` / `_redirects` 是否存在、从哪里复制
 - 自定义域名是否已经绑在别处
+- **项目用哪个 CLI**：`detect-project` 的 `cloudflare.cli.state`。有 `cloudflare.config.ts` → cf；只有 `wrangler.*` → wrangler；两者都有 → 先确认哪套生效。一个项目只用一套部署路径，**不要混用**
 
 账号、Token、控制台路径见 `prerequisites.md` 和 `console-paths.md`。
 
@@ -96,8 +97,31 @@ directory = "./dist"
 not_found_handling = "404-page"
 ```
 
-## 4. Workers Builds（Git）
+## 3A. cf 项目（`cloudflare.config.ts`）
 
+配置模板见 `templates/cloudflare.config.ts`。**不要与 `wrangler.*` 并存**；从 Wrangler 迁过来先 `cf migrate --dry-run` 看差异，确认后再 `cf migrate`。
+
+| 目的 | 命令 | 说明 |
+|---|---|---|
+| 本地开发 | `cf dev` | 端口与 Pages/wrangler 不同，别混用结论 |
+| 构建产物 | `cf build` | 写 `.cloudflare/output/v1/`；需要项目装了 `@cloudflare/vite-plugin` 或 `wrangler`，否则报 `No Cloudflare dev server is installed` |
+| 部署（构建后） | `cf deploy` | 内部会构建；`--mode` 必须与产物一致 |
+| 部署（已有产物） | `cf deploy --prebuilt` | 只上传 Build Output；产物可能过期，先重新构建 |
+| 纯静态直传 | `cf deploy "<输出目录>"` | 作为 **Workers Static Assets** 上传，**不是旧版 Pages** |
+| 预览 | `cf previews deploy --preview-name "<分支或名字>"` | 无 Git 分支时必须显式给名字；CI 读 `GITHUB_HEAD_REF` / `GITHUB_REF_NAME` |
+| 删除预览 | `cf previews delete "<名字>"` | |
+| 密钥 | `cf deploy --secrets-file <file>` / `cf deploy --worker <NAME>` | 文件支持 JSON 或 .env；只会上传文件里声明的键 |
+
+规则：
+
+- **`cf pages deploy` 不可用**：实测报 `Legacy Pages is not supported in cf`。Pages 目标继续用 `npx wrangler pages deploy`；想用 cf 就等于迁到 Workers。
+- **URL 只在 stderr**：`cf deploy` 的 stdout 是空的，地址和 `Current Version ID` 都在 stderr。取地址用
+  `cf deploy 2>&1 | node "<技能目录>/scripts/parse-deploy-output.mjs"`，拿到 URL 后仍要用 `verify-deployment.mjs` 做真实 HTTP 验收。
+- **不在未迁移的 Wrangler 项目里跑 cf dev/build/deploy**：cf 会生成忽略 Wrangler 的配置并改写项目文件，CI 下不询问。
+- CI 里用 `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`（+ 使用 zone 时 `CLOUDFLARE_ZONE_ID`），不要交互登录；账号与 Build Output 记录的 `accountId` 不一致会在发请求前失败。
+- 回滚用 Worker 版本/部署记录回退；不要靠重复 `cf deploy` 覆盖来「回滚」。
+
+## 4. Workers Builds（Git）
 控制台 → Worker → Settings → Builds → Connect。支持 GitHub、GitLab、Artifacts。
 
 - 控制台里的 Worker 名字必须和 Wrangler 配置里的 `name` 一致，否则构建失败。

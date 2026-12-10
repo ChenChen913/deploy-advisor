@@ -46,7 +46,7 @@ It does not claim to finish the final deployment. DNS, custom domains, productio
 
 ## Quick Start
 
-Requirements: Node.js 18+ (22+ recommended for actual deployments), Git, and optionally an Agent client that supports Skills.
+Requirements: Node.js 18+ (22+ recommended for actual deployments; `cf` requires `^22.23 / ^24.22 / ^26.12`), Git, and optionally an Agent client that supports Skills.
 
 Place this folder in your Agent skills directory. The examples use `~/.agents/skills`; replace it with the path your client documents:
 
@@ -118,17 +118,23 @@ Main scripts and exit codes:
 | `detect-project.mjs` | Detect framework, build command, output directory, and render mode | directory, `--human`, `--json` | see `--help` |
 | `select-platform.mjs` | Four-dimension fit assessment and platform shortlist | `--render`, `--backend`, `--audience`, `--budget`, `--usage`, `--existing`, `--human` | 0 result / 1 insufficient input / 2 usage error |
 | `migration-plan.mjs` | Generate pre-check, dual-live steps, DNS gate, and rollback | `--source`, `--target`, `--project-type`, `--human` | 0 plan / 1 blocked / 2 usage error |
-| `check-build.mjs` | Check file count, asset references, and build output | `--dir`, `--mode`, `--plan`, `--target` | 0 no blocker / 1 blocker |
+| `check-build.mjs` | Check file count, asset references, and build output | `--dir`, `--mode`, `--plan`, `--target`, `--cli` | 0 no blocker / 1 blocker |
+| `parse-deploy-output.mjs` | Extract the deployment URL and Version ID from `cf deploy` output (cf writes the URL to stderr only) | stdin, `--json` | 0 found / 1 not found |
 | `verify-deployment.mjs` | Verify root, routes, assets, and APIs with real HTTP requests | `--url`, `--mode`, `--api`, `--json` | 0 pass / 1 failure / 2 usage error |
 
 The final Cloudflare deployment is not automatic. After `probe`, `check-env`, `check-build`, and preview verification, run:
 
 ```sh
+# Wrangler projects
 npx wrangler pages deploy "<output-dir>" --project-name "<project-name>"
 npx wrangler deploy
+
+# cf projects (cloudflare.config.ts at the repo root, see templates/cloudflare.config.ts)
+cf deploy --prebuilt
+cf deploy 2>&1 | node "$SKILL_DIR/scripts/parse-deploy-output.mjs"
 ```
 
-Pages and Workers are separate products; do not reuse the same configuration assumptions. Other platforms are executed manually via their official Git integration or CLI.
+Pages and Workers are separate products; do not reuse the same configuration assumptions. **The deployment CLI follows the project's existing config**: `cloudflare.config.ts` means `cf`, `wrangler.*` means `wrangler`, and one project uses only one of them. Since `cf` 1.0 (GA on 2026-12-08) it cannot deploy legacy Pages (`cf pages deploy` fails outright), so Pages targets keep using wrangler; choosing cf means choosing Workers. Other platforms are executed manually via their official Git integration or CLI.
 
 ## Configuration
 
@@ -150,10 +156,10 @@ Never write real tokens, passwords, or secret values into the repository, README
 ```text
 deploy-advisor/
 ├── SKILL.md          # agent workflow, routing, and safety gates
-├── scripts/          # 14 dependency-free Node ESM scripts
-├── references/       # platform matrix, migration, mainland access, domain, pricing, runtime
+├── scripts/          # 17 dependency-free Node ESM scripts
+├── references/       # 20 docs: platform matrix, migration, mainland access, domains, pricing, runtime, cf cheatsheet
 ├── templates/        # deployment / migration plan and report templates
-├── tests/            # 829 automated tests, structure check, loopback TLS fixture
+├── tests/            # 860 automated tests, structure check, loopback TLS fixture
 ├── deployment-notes/ # real project deployment records
 └── facts.md          # README fact ledger
 ```
@@ -165,7 +171,7 @@ To add a platform, edit `references/platform-matrix.json`, declare `selection_po
 ## Development
 
 ```sh
-node tests/run-tests.mjs     # 829/829 passing
+node tests/run-tests.mjs     # 860/860 passing
 node tests/check-skill.mjs   # structure check
 node tests/browser-diff.mjs  # optional: real Chrome / Edge differential
 ```
@@ -190,6 +196,9 @@ A: It supports detection, selection, migration planning, and partial HTTP verifi
 **Q: Pages or Workers?**  
 A: Static sites default to Pages; new SSR / full-stack / API projects prefer Workers; a healthy existing Pages deployment is kept, not forced to migrate. Pages Functions are not Workers.
 
+**Q: Should a project use `wrangler` or the new `cf` CLI?**  
+A: Follow the project's existing config, not whichever CLI is newer. `cloudflare.config.ts` means `cf`; `wrangler.toml` / `wrangler.jsonc` keeps using wrangler. `cf` 1.0 cannot deploy legacy Pages, and the two CLIs keep separate login state; migrating from wrangler to cf starts with `cf migrate --dry-run`. See `references/cf-cli.md`.
+
 **Q: Can it guarantee stable access from mainland China?**  
 A: No. Default-domain behavior is a network observation or unverified, not an official platform guarantee. Stable mainland access needs an ICP filing plus a domestic cloud or CDN.
 
@@ -208,6 +217,7 @@ A: This is a CLI and documentation skill. The first screen uses Mermaid and a re
 - No mainland-China measurements. Vercel, GitHub Pages, Netlify, and Cloudflare default-domain behavior is labelled as observation or unverified.
 - It does not buy domains, switch DNS, upgrade plans, or migrate databases.
 - SSR / full-stack script coverage stops at the HTTP layer; `render_support` is not a framework-compatibility guarantee.
+- `cf` (Cloudflare CLI) conclusions are based on `cf@1.0.0` measured on 2026-12-10; it covers Workers only and cannot deploy legacy Pages. cf moves fast, so check the measurement log and sources in `references/cf-cli.md` before relying on a behaviour.
 - The HTML tokenizer covers common boundaries but is not a full HTML5 tree builder; use a browser for DOM-level conclusions. See `tests/results.md`.
 
 ## Contributing

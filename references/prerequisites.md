@@ -18,10 +18,11 @@
 检查是否已登录：
 
 ```bash
-npx wrangler whoami
+npx wrangler whoami     # Wrangler 项目
+cf auth whoami          # cf 项目（默认输出 JSON）
 ```
 
-输出会显示账号邮箱和账号 ID。未登录时以非零状态退出。
+`wrangler whoami` 会显示账号邮箱和账号 ID，未登录时以非零状态退出。**`cf auth whoami` 不一样：未登录时退出码也是 0**，必须看输出里的 `authenticated`（详见 `references/cf-cli.md` §5）。两套 CLI 的凭据互相独立，登录一个不等于另一个可用。
 
 `whoami --json` 是官方文档化的 flag（Wrangler → General commands：`--json`，官方原文：“Return user information as JSON. Exits with a non-zero status if not authenticated.”）；`wrangler auth token --json` 同样是官方命令。本技能的 `probe.mjs` 仍以**纯文本 whoami** 做基本登录判定：不依赖 JSON 字段结构，跨 Wrangler 版本更稳；`--json` 只作可选增强，旧版本不支持或调用失败都不影响「已登录」结论。官方页面：https://developers.cloudflare.com/workers/wrangler/commands/general/
 
@@ -39,6 +40,27 @@ npx wrangler whoami
 > `wrangler login` 是交互式流程：执行后要在终端等待并完成 Allow。常见 OAuth 等待超时约 2 分钟；不要把它挂后台无人值守。超时后重跑，或改用 `--device` / API Token。
 
 容器里如果坚持用回调流程，需要把宿主机的 8976 映射到容器，并加 `--callback-host=0.0.0.0`；否则用 `--device` 更简单。
+
+## 2.1 Cloudflare CLI（`cf`）的安装与登录
+
+只有 cf 项目（有 `cloudflare.config.ts`）或要用 cf 的资源类命令时才需要。**Wrangler 项目不要装 cf 去跑 dev/build/deploy**。
+
+```bash
+npm i -g cf          # 也可项目内 npm i -D cf
+cf --version
+cf auth login        # OAuth；远程/无头用 cf auth login --no-browser
+cf auth whoami
+```
+
+- **Node 要求**：`^22.23.0 || ^24.22.0 || ^26.12.0`（`cf@1.0.0` 的 `engines`，实测）。22.0 这种不满足；不支持 Bun。
+- 可执行名有 `cf` 和 `cloudflare` 两个；PATH 上有别的同名命令时用 `cloudflare`。
+- **`cf` 不复用 Wrangler 的登录**，也不支持 Global API Key。要重新登录就 `cf auth login`，CI 用 `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`。
+- 命名 profile：`cf auth create <name>` → `cf auth activate <name> [dir]`；切换账号时用它，不要靠改全局 Token。
+- `.env` / `.env.local` / `.env.<MODE>` 里出现 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、`CLOUDFLARE_ZONE_ID` 等键时，`cf` 会自动读取。**含真 Token 的 `.env` 不要提交进仓库。**
+
+## 2.2 项目该用哪个 CLI
+
+看配置，不看喜好：有 `cloudflare.config.ts` → cf；只有 `wrangler.*` → wrangler；两者都有 → 先确认哪套生效（冲突要处理）；都没有 → cf（`cf init` 会写文件，需用户同意）。`scripts/detect-project.mjs` 的 `cloudflare.cli` 字段就是这个判定。
 
 ## 3. API Token
 
@@ -91,8 +113,9 @@ export CLOUDFLARE_API_TOKEN="..."
 
 | 工具 | 要求 | 检查 |
 |---|---|---|
-| Node.js | 脚本最低 18；部署建议 22+（Wrangler 只支持 Current / Active / Maintenance） | `node -v` |
-| Wrangler | 项目内安装或用 `npx wrangler` | `npx wrangler --version` |
+| Node.js | 脚本最低 18；部署建议 22+（Wrangler 只支持 Current / Active / Maintenance）；用 cf 则必须 `^22.23 / ^24.22 / ^26.12` | `node -v` |
+| Wrangler | 项目内安装或用 `npx wrangler`（Wrangler 项目） | `npx wrangler --version` |
+| Cloudflare CLI（`cf`） | 只有 cf 项目需要；`npm i -g cf` | `cf --version` |
 | Git | 任意较新版本 | `git --version` |
 | GitHub CLI | 可选，仓库自动化才需要 | `gh --version` / `gh auth status` |
 | Docker | 只有本地构建/推送 Containers 镜像时才需要 | `docker info`；预构建镜像或 CI/Workers Builds 构建都不强制本机 Docker |
@@ -136,7 +159,7 @@ npx wrangler --version
 | 缺什么 | 技能应该怎么做 |
 |---|---|
 | 没账号 | 给注册链接和步骤，停止部署 |
-| 没登录 | 给对应系统的 `login` 命令，停止部署 |
+| 没登录 | 给对应 CLI 的 `login` 命令（wrangler 项目 `npx wrangler login`，cf 项目 `cf auth login`），停止部署 |
 | 没 Token / Account ID | 给创建路径和权限表，停止 CI 部署 |
 | 没域名 | 先部署到 `pages.dev` / `workers.dev`，不要阻塞 |
 | 没 R2 订阅 | 如果项目不需要 R2，跳过；需要就先开通 |
@@ -151,5 +174,6 @@ npx wrangler --version
 - 查找 Account ID：https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/
 - Wrangler 登录与无头：https://developers.cloudflare.com/workers/wrangler/commands/general/
 - Wrangler 系统要求：https://developers.cloudflare.com/workers/wrangler/install-and-update/
+- cf 安装与认证：https://developers.cloudflare.com/cf/get-started/
 - R2 开通：https://developers.cloudflare.com/r2/get-started/
 - Containers 镜像/预构建：https://developers.cloudflare.com/containers/guides/image-management/

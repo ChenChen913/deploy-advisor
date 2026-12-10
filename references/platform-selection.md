@@ -1,6 +1,6 @@
 # 选型：Pages 还是 Workers
 
-核实日期：2026-11-14。价格和额度会变，引用前重新核对官方页面。
+核实日期：2026-12-10（CLI 一节按 `cf` 1.0 GA 与实测重写）。价格和额度会变，引用前重新核对官方页面。
 
 > 平台层选型（GitHub Pages / Cloudflare Pages / Cloudflare Workers / Vercel / Netlify / Render 的首选 / 备选 / 不推荐）先走 SKILL.md 第 2 步和 `scripts/select-platform.mjs`；候选数据源是 `references/platform-matrix.json`。本文只负责 Cloudflare 家族内部的 Pages vs Workers。目标用户含中国大陆时，先读 `references/mainland-china-access.md`。
 >
@@ -33,7 +33,7 @@ Cloudflare 的 Pages 文档顶部现在写着：
 
 `detect-project.mjs` 输出的是 `target.candidates` 和 `confidence`，不是“必须用哪个”：
 
-- `confidence: high` 只来自现有 Wrangler 配置（已有 `main`/`assets` → Workers；已有 `pages_build_output_dir` → Pages）或硬阻断；
+- `confidence: high` 只来自现有配置文件或硬阻断：Wrangler 配置（已有 `main`/`assets` → Workers；已有 `pages_build_output_dir` → Pages）、`cloudflare.config.ts`（→ Workers，cf 只能部署到 Workers）；
 - `confidence: medium` 是“按项目类型推断”，静态站和 SPA 通常同时给出 `pages` 和 `workers`；
 - `confidence: low` 表示没识别出来，先问清楚。
 
@@ -91,6 +91,8 @@ Cloudflare 的 Pages 文档顶部现在写着：
 |---|---|---|
 | **Pages** | 项目设置里加 `PAGES_WRANGLER_MAJOR_VERSION=4`，并用 Wrangler v4 构建 | 官方 Pages Limits。该环境变量是 **Pages 专属** |
 | **Workers + Static Assets** | Wrangler **>= 4.34.0**（完整版本号） | 官方 Workers Limits → Static Assets 注释：「To use the increased file count limits in Wrangler, you must use version 4.34.0 or higher」。**不需要** Pages 的环境变量 |
+| **Workers，用 `cf` 部署** | 无 Wrangler 版本门槛（显式 `--plan paid` + `--target workers --cli cf`） | 同一句官方注释把 4.34.0 限定在「in Wrangler」；cf 直接写 Build Output、不经 Wrangler |
+| **Pages，用 `cf` 部署** | 不适用：cf 不能部署旧版 Pages（实测报 `Legacy Pages is not supported`），`--cli cf --target pages` 直接判冲突 | `references/cf-cli.md` §6 |
 | 目标未知 | 不放宽 | 不知道该套用哪套条件 |
 
 `check-build.mjs` 默认按 Free 20,000 检查；只有显式 `--plan paid` **且** `--target pages|workers` 指明目标、对应证据齐全，才按 100,000 检查：
@@ -142,15 +144,24 @@ Cloudflare 的 Pages 文档顶部现在写着：
 
 | 目标 | Git 集成 | CLI / CI |
 |---|---|---|
-| Pages | 控制台 Git 集成，按分支预览 | `wrangler pages deploy <dir>`；**Direct Upload 之后不能转 Git** |
-| Workers | Workers Builds（GitHub/GitLab/Artifacts），有预览，日志保留 90 天 | `wrangler deploy`；`cf deploy`（beta） |
+| Pages | 控制台 Git 集成，按分支预览 | `wrangler pages deploy <dir>`（**Pages 只能用 wrangler 部署**；cf 的 `pages deploy` 已被官方禁用）；Direct Upload 之后不能转 Git |
+| Workers | Workers Builds（GitHub/GitLab/Artifacts），有预览，日志保留 90 天 | `wrangler deploy`（Wrangler 项目）或 `cf deploy` / `cf build` + `cf deploy --prebuilt`（cf 项目） |
 
 Pages 的 Direct Upload 和 Workers 的 CLI 可以和现有 Git 流程共存，但只能有一条生产部署路径。不要让两个 workflow 同时部署同一个项目。
 
-## 5. CLI 选择
+## 5. CLI 选择：项目跟着配置走，不是二选一
 
-- **`wrangler`**：本技能默认使用，稳定；`wrangler pages deploy` 仍然只能用它。
-- **`cf`**：2026-09-28 进入公测，2,900+ API 命令、`cloudflare.config.ts`、`cf init/dev/build/deploy`、`cf migrate`。官方明确 beta 期间命令、配置和构建输出可能变。不要放进生产 CI。
+`cf` 已于 **2026-12-08 发布 1.0 GA**，官方称其为所有项目（新的和已有的）的默认推荐 CLI；此前“beta 期间不要放进生产 CI”的结论**作废**。但这不等于全面替换 wrangler：
+
+| 项目状态 | 用什么 | 说明 |
+|---|---|---|
+| 有 `cloudflare.config.ts` | `cf` | `cf dev` / `cf build` / `cf deploy` / `cf previews deploy` |
+| 只有 `wrangler.*` | `wrangler` | dev/build/deploy 继续用 wrangler；cf 只用于资源/账号类命令 |
+| 都没有 | `cf` | `cf init` 会写文件，必须用户同意 |
+
+**红线**：只有 Wrangler 配置的项目里跑 `cf dev/build/deploy`，cf 会生成忽略 Wrangler 的配置，并可能改写 `package.json`、lockfile、`vite.config.ts`；无终端或 CI 下**不询问直接改**（实测：纯静态目录跑 `cf deploy` 会生成 `.cloudflare/`，退出码 0）。要迁移先 `cf migrate --dry-run`，确认后再 `cf migrate`。
+
+**凭据也独立**：`cf` 不复用 Wrangler 登录，反之亦然。一个项目只用一套 CLI 部署，混用会出现「本机明明登录了却部署失败」。命令细节、`whoami` 的坑、Build Output 结构见 `references/cf-cli.md`。
 
 ## 6. 什么时候应该拒绝迁移
 
@@ -162,7 +173,7 @@ Pages 的 Direct Upload 和 Workers 的 CLI 可以和现有 Git 流程共存，�
 - 需要常驻集群、自动伸缩或原始 TCP/UDP 入站，Workers 不承载，Containers 也不适合。
 - 数据库不能迁 D1/Hyperdrive，且外部数据库延迟不可接受。
 - 域名不能迁 NS，而目标是 Workers。
-- 站点文件数超过**当前套餐生效上限**（Free 20,000；Pages 付费需 Wrangler v4 + `PAGES_WRANGLER_MAJOR_VERSION=4`，Workers 付费需 Wrangler >= 4.34.0，才是 100,000）或有单文件超过 25 MiB，且用户不接受 R2。
+- 站点文件数超过**当前套餐生效上限**（Free 20,000；Pages 付费需 Wrangler v4 + `PAGES_WRANGLER_MAJOR_VERSION=4`；Workers 付费用 wrangler 需 Wrangler >= 4.34.0、用 cf 则无版本门槛，才是 100,000）或有单文件超过 25 MiB，且用户不接受 R2。
 - 用户只是“想用新的”，没有具体问题要解决。
 
 替代方案：保留原主机、用 Cloudflare 做代理/CDN、只迁静态前端。
@@ -177,4 +188,6 @@ Pages 的 Direct Upload 和 Workers 的 CLI 可以和现有 Git 流程共存，�
 - D1 限制：https://developers.cloudflare.com/d1/platform/limits/
 - R2 定价：https://developers.cloudflare.com/r2/pricing/
 - Pages 自定义域名：https://developers.cloudflare.com/pages/configuration/custom-domains/
-- `cf` 公测公告：https://developers.cloudflare.com/changelog/post/2026-09-28-cloudflare-cli-beta
+- `cf` 1.0 GA 公告：https://developers.cloudflare.com/changelog/post/2026-12-08-general-availability/
+- `cf` 概览：https://developers.cloudflare.com/cf/
+- `cf` 与 Wrangler 的关系：https://developers.cloudflare.com/cf/wrangler/

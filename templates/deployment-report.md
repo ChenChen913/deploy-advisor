@@ -10,7 +10,8 @@
 | 成本档 | {{免费 / $5 月起 / 按量}} |
 | 目标平台 | {{Cloudflare Pages / Workers / GitHub Pages / Vercel / Netlify / Render}} |
 | Cloudflare 产品（如适用） | {{Pages / Workers / 不适用}} |
-| 部署方式 | {{Git / Direct Upload / wrangler / Workers Builds / 平台 Git 集成}} |
+| 部署方式 | {{Git / Direct Upload / wrangler / cf / Workers Builds / 平台 Git 集成}} |
+| 部署 CLI 与版本 | {{wrangler x.y.z / cf 1.0.0}} |
 | 构建命令 | `{{build_command}}` |
 | 输出目录 | `{{output_dir}}` |
 | 站点模式 | {{static / ssg / spa / ssr}} |

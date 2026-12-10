@@ -16,6 +16,23 @@ export function parseDeployUrl(output = "") {
 }
 
 /**
+ * 解析 cf deploy / cf previews deploy 的输出。
+ *
+ * 实测（cf 1.0.0）：**stdout 是空的**，进度、URL、Version ID 全在 stderr；
+ * URL 是一行裸地址（前面有缩进），另有 `Current Version ID: <uuid>` 与
+ * `Deployed <name> triggers`。所以必须把 stderr 也交给 parseDeployUrl，
+ * 只读 stdout 会永远解析不到地址。
+ *
+ * @returns {{url:string|null, versionId:string|null, worker:string|null}}
+ */
+export function parseCfDeployOutput({ stdout = "", stderr = "" } = {}) {
+  const text = [stdout, stderr].filter((s) => s && String(s).trim()).join("\n");
+  const versionId = (text.match(/Current Version ID:\s*([0-9a-f][0-9a-f-]{20,})/i) || [])[1] || null;
+  const worker = (text.match(/Deployed\s+(\S+)\s+triggers/i) || [])[1] || null;
+  return { url: parseDeployUrl(text), versionId, worker };
+}
+
+/**
  * 真实访问部署地址。fetchImpl 可注入以便测试。
  * @returns {{served:boolean, attempts:number, status:number|null, bodyOk:boolean, reason:string}}
  */

@@ -46,7 +46,7 @@ node "$SKILL_DIR/scripts/select-platform.mjs" --project . --audience mainland --
 
 ## 快速开始
 
-前置要求：Node.js 18+（实际部署建议 22+）、Git；如果用 Agent 客户端，需要该客户端支持 Skill。
+前置要求：Node.js 18+（实际部署建议 22+；用 `cf` 则必须 `^22.23 / ^24.22 / ^26.12`）、Git；如果用 Agent 客户端，需要该客户端支持 Skill。
 
 把本目录放到你的 Agent 技能目录。下面以 `~/.agents/skills` 为例，其他客户端按各自文档替换：
 
@@ -132,17 +132,23 @@ $ node "$SKILL_DIR/scripts/select-platform.mjs" --render ssr --backend serverles
 | `detect-project.mjs` | 识别框架、构建命令、输出目录和渲染模式 | 目录、`--human`、`--json` | 见 `--help` |
 | `select-platform.mjs` | 四维适配度评估和平台初选 | `--render`、`--backend`、`--audience`、`--budget`、`--usage`、`--existing`、`--human` | 0 有结论 / 1 信息不足 / 2 用法错误 |
 | `migration-plan.mjs` | 生成迁移前检查、双活步骤、DNS 门和回滚 | `--source`、`--target`、`--project-type`、`--human` | 0 已生成 / 1 blocked / 2 用法错误 |
-| `check-build.mjs` | 检查文件数、资源引用和构建产物 | `--dir`、`--mode`、`--plan`、`--target` | 0 无阻断 / 1 有阻断 |
+| `check-build.mjs` | 检查文件数、资源引用和构建产物 | `--dir`、`--mode`、`--plan`、`--target`、`--cli` | 0 无阻断 / 1 有阻断 |
+| `parse-deploy-output.mjs` | 从 `cf deploy` 的输出里取部署地址和 Version ID（cf 的 URL 只写 stderr） | stdin、`--json` | 0 找到 / 1 没找到 |
 | `verify-deployment.mjs` | 用真实 HTTP 请求验收首页、路由、资源和 API | `--url`、`--mode`、`--api`、`--json` | 0 通过 / 1 有失败 / 2 用法错误 |
 
 Cloudflare 的最终部署不自动执行。确认 `probe`、`check-env`、`check-build` 和预览验收后，再运行：
 
 ```sh
+# Wrangler 项目
 npx wrangler pages deploy "<输出目录>" --project-name "<项目名>"
 npx wrangler deploy
+
+# cf 项目（仓库根有 cloudflare.config.ts，见 templates/cloudflare.config.ts）
+cf deploy --prebuilt
+cf deploy 2>&1 | node "$SKILL_DIR/scripts/parse-deploy-output.mjs"
 ```
 
-Pages 和 Workers 是两个独立产品，不要共用同一套配置假设。其他平台按官方 Git 集成或 CLI 人工执行。
+Pages 和 Workers 是两个独立产品，不要共用同一套配置假设。**部署 CLI 跟着项目配置走**：有 `cloudflare.config.ts` 用 `cf`，只有 `wrangler.*` 用 `wrangler`，一个项目只用一套。`cf` 从 1.0（2026-12-08 GA）起不能部署旧版 Pages（`cf pages deploy` 直接报错），所以 Pages 目标仍用 wrangler；用 cf 就等于选 Workers。其他平台按官方 Git 集成或 CLI 人工执行。
 
 ## 配置
 
@@ -164,10 +170,10 @@ Pages 和 Workers 是两个独立产品，不要共用同一套配置假设。�
 ```text
 deploy-advisor/
 ├── SKILL.md          # Agent 主流程、路由和安全边界
-├── scripts/          # 14 个零依赖 Node ESM 脚本
-├── references/       # 平台矩阵、迁移、大陆访问、域名、付费、运行时资料
+├── scripts/          # 17 个零依赖 Node ESM 脚本
+├── references/       # 20 份资料：平台矩阵、迁移、大陆访问、域名、付费、运行时、cf 速查
 ├── templates/        # 部署 / 迁移计划与报告模板
-├── tests/            # 829 项自动化测试、结构检查、回环 TLS 夹具
+├── tests/            # 860 项自动化测试、结构检查、回环 TLS 夹具
 ├── deployment-notes/ # 真实项目部署记录
 └── facts.md          # README 事实台账
 ```
@@ -179,7 +185,7 @@ deploy-advisor/
 ## 开发
 
 ```sh
-node tests/run-tests.mjs     # 829/829 通过
+node tests/run-tests.mjs     # 860/860 通过
 node tests/check-skill.mjs   # 结构检查
 node tests/browser-diff.mjs  # 可选：真实 Chrome / Edge 差分
 ```
@@ -204,6 +210,9 @@ A：支持识别、选型、迁移计划和部分 HTTP 验收。`check-build.mjs
 **Q：Pages 和 Workers 怎么选？**  
 A：静态站默认 Pages；新 SSR / 全栈 / API 优先 Workers；已有 Pages 健康时保留，不强制迁移。Pages Functions 不是 Workers。
 
+**Q：项目该用 `wrangler` 还是新的 `cf`？**  
+A：看项目现有配置，不看 CLI 新旧。有 `cloudflare.config.ts` 用 `cf`；只有 `wrangler.toml` / `wrangler.jsonc` 继续用 wrangler。`cf` 1.0 不能部署旧版 Pages，两套 CLI 的登录态也不通用；从 wrangler 迁到 cf 要先 `cf migrate --dry-run`。详见 `references/cf-cli.md`。
+
 **Q：能保证中国大陆稳定访问吗？**  
 A：不能。默认域名表现是网络观测或待验证，不是平台官方承诺；稳定大陆访问需要 ICP 备案 + 国内云 / CDN。
 
@@ -222,6 +231,7 @@ A：这是 CLI 和文档技能，首屏用 Mermaid 和真实终端输出。真�
 - 没有中国大陆实测数据；Vercel、GitHub Pages、Netlify、Cloudflare 的默认域名表现标注为网络观测或待验证。
 - 不自动购买域名、切换 DNS、升级套餐或迁移数据库。
 - SSR / 全栈的脚本能力只到 HTTP 层；`render_support` 不是框架兼容性保证。
+- `cf`（Cloudflare CLI）相关结论基于 2026-12-10 的 `cf@1.0.0` 实测；它只覆盖 Workers，不能部署旧版 Pages。cf 的行为变化较快，引用前先看 `references/cf-cli.md` 里的实测记录和来源。
 - HTML tokenizer 覆盖常用边界，但不是完整 HTML5 tree builder；DOM 级结论用浏览器复核。详见 `tests/results.md`。
 
 ## 如何贡献

@@ -17,7 +17,7 @@
 ## 怎么复现
 
 ```bash
-node tests/run-tests.mjs     # 829 项，分层覆盖 core 385 / adversarial 276 / boundary 43 / combination 5 / unit 120：识别、平台矩阵、Pages/Workers 分工、商业用途、适配度评估、跨平台迁移、套餐与产物、HTML tokenizer、真实 HTTP 验收、CORS、重定向与 SSRF、canonical、3xx、CLI、JSON、链路探针
+node tests/run-tests.mjs     # 860 项，分层覆盖 core 393 / adversarial 284 / boundary 46 / combination 5 / unit 132：识别、平台矩阵、Pages/Workers 分工、商业用途、适配度评估、跨平台迁移、套餐与产物、HTML tokenizer、真实 HTTP 验收、CORS、重定向与 SSRF、canonical、3xx、CLI（wrangler / cf 双栈）、JSON、链路探针
 node tests/check-skill.mjs   # 结构自检，零外部依赖
 ```
 
@@ -36,8 +36,8 @@ python -X utf8 <skill-creator>/scripts/quick_validate.py <技能目录>
 ## 结果
 
 ```text
-node tests/run-tests.mjs     829/829 通过（分层：core 385 / adversarial 276 / boundary 43 / combination 5 / unit 120）
-node tests/check-skill.mjs   通过（SKILL.md 400 行，引用路径 43 个，无绝对路径）
+node tests/run-tests.mjs     860/860 通过（分层：core 393 / adversarial 284 / boundary 46 / combination 5 / unit 132）
+node tests/check-skill.mjs   通过（SKILL.md 400 行，引用路径 49 个，无绝对路径）
 node tests/browser-diff.mjs  115/115 一致（可选开发期：本机 Chrome 157 与本机 Edge 157 分别跑过；无浏览器/Node<22 退出码 2 跳过，不一致退出码 1，180s 超时退出码 3）
 quick_validate.py            Skill is valid!（本机一次性结果；脚本在仓库外，见上文可复现性说明）
 ```

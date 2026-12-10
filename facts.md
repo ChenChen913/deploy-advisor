@@ -15,12 +15,14 @@
    - `node scripts/check-build.mjs --dir dist --mode static`（来源 `SKILL.md` 第 4 步）
    - `node scripts/verify-deployment.mjs --url https://example.com --mode static --json`（来源 `SKILL.md` 第 6 步）
    - `node scripts/migration-plan.mjs --source github-pages --target cloudflare-pages --project-type ssg --human`（来源 `SKILL.md` 6A）
+   - `node scripts/check-build.mjs --dir dist --mode static --plan paid --target workers --cli cf`（来源 `SKILL.md` 第 4 步；`--cli` 见 `references/cf-cli.md`）
+   - `cf deploy 2>&1 | node scripts/parse-deploy-output.mjs`（来源 `SKILL.md` 第 5 步；cf 的 URL 只写 stderr）
 5. **测试命令**：`node tests/run-tests.mjs`；结构自检 `node tests/check-skill.mjs`；可选浏览器差分 `node tests/browser-diff.mjs`。
 6. **构建命令**：无；脚本直接运行，没有编译或打包步骤。
 7. **目录结构**：
    - `scripts/` — 探针、识别、选型、矩阵、迁移、构建检查、HTTP 验收
    - `references/` — 平台能力、迁移、大陆访问、域名、付费、运行时、安全等资料
-   - `templates/` — 部署计划、部署报告、迁移计划、迁移报告、Wrangler 模板
+   - `templates/` — 部署计划、部署报告、迁移计划、迁移报告、Wrangler 模板、`cloudflare.config.ts`（cf 项目）
    - `tests/` — 自动化测试、结构自检、HTML5 oracle、回环 TLS 夹具
    - `deployment-notes/` — 真实项目部署记录与截图
 8. **主要依赖**：无第三方运行期依赖；只使用 Node.js 内置模块。来源：`scripts/*.mjs` 的 import 列表。
@@ -32,21 +34,23 @@
    - `NODE_EXTRA_CA_CERTS` — 测试子进程信任回环 TLS 证书；来源 `tests/run-tests.mjs`。
    - `CHROME_PATH` / `EDGE_PATH` — 可选浏览器差分；来源 `tests/browser-diff.mjs`。
    - 测试专用 `CF_FAKE_*`、`PROBE_CALL_LOG` 只用于假 wrangler / 探针夹具，不是用户配置。
+   - **`cf` 自己读取、本仓库脚本不读取**：`CF_SEND_TELEMETRY` / `DO_NOT_TRACK`（关遥测）、`CLOUDFLARE_ZONE_ID`、`CLOUDFLARE_AUTH_PROFILE`；来源 `references/cf-cli.md`、`references/security.md`。
 10. **CLI 子命令 / 退出码**：
     - `probe.mjs`：0 ready / 1 limited / 2 blocked 或用法错误。
     - `select-platform.mjs`：0 有结论 / 1 信息不足或矩阵不可用 / 2 用法错误。
     - `check-env.mjs`：0 可部署 / 1 可构建不可部署 / 2 不可构建。
-    - `check-build.mjs`：0 无阻断 / 1 有阻断；`ssr` 模式报 `skip`。
+    - `check-build.mjs`：0 无阻断 / 1 有阻断；`ssr` 模式报 `skip`；非法 `--cli` 值退出码 2。
+    - `parse-deploy-output.mjs`：0 找到 URL / 1 没找到。
     - `verify-deployment.mjs`：0 通过 / 1 有失败 / 2 用法错误。
     - `migration-plan.mjs`：0 已生成计划 / 1 blocked 或矩阵不可用 / 2 用法错误。
-11. **已有文档**：`README.md`、`README.en.md`、`SKILL.md`、`UPGRADE-PLAN.md`、`LICENSE`、`references/`、`templates/`、`tests/results.md`、`deployment-notes/`。
+11. **已有文档**：`README.md`、`README.en.md`、`SKILL.md`、`UPGRADE-PLAN.md`、`SPEC-cf-cli-1.0.md`（cf 1.0 GA 适配设计）、`LICENSE`、`references/`、`templates/`、`tests/results.md`、`deployment-notes/`。
 12. **可复核数字**：
-    - 自动化测试：`node tests/run-tests.mjs` → 829/829。
+    - 自动化测试：`node tests/run-tests.mjs` → 860/860。
     - 结构自检：`node tests/check-skill.mjs` → 通过；`SKILL.md` 400 行。
     - 平台矩阵：`node -e "const m=require('./references/platform-matrix.json'); console.log(m.platforms.length)"` → 10。
     - 核心平台：同一命令过滤 `core` → 5。
-    - 脚本数量：`Get-ChildItem scripts/*.mjs | Measure-Object` → 14。
-    - 参考资料数量：`Get-ChildItem references/* -File | Measure-Object` → 19。
+    - 脚本数量：`Get-ChildItem scripts/*.mjs | Measure-Object` → 17。
+    - 参考资料数量：`Get-ChildItem references/* -File | Measure-Object` → 20。
 
 ## B. 作者确认（2026-11-20）
 
@@ -66,3 +70,4 @@
 - [x] 目录结构与实际一致
 - [x] 数字附可复现命令
 - [x] B 部分已由用户确认（2026-11-20）
+- [x] 2026-12-10 复核（cf 1.0 GA 适配）：脚本 17、references 20、测试 860/860、`SKILL.md` 400 行；cf 相关事实来源为 `references/cf-cli.md` 的 V1–V12 实测记录与官方链接

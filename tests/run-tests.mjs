@@ -14,9 +14,12 @@ import crypto from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import { spawn, spawnSync } from "node:child_process";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { resolvePlan, evaluateFileCount, parseVersion, compareVersions } from "../scripts/check-build.mjs";
-import { parseDeployUrl, verifyDeployedUrl, evaluateDeployProbe } from "../scripts/deploy-verdict.mjs";
+import { parseDeployUrl, parseCfDeployOutput, verifyDeployedUrl, evaluateDeployProbe } from "../scripts/deploy-verdict.mjs";
+import { classifyCfWhoami } from "../scripts/cf-auth.mjs";
+import { resolveCli } from "../scripts/cli-resolve.mjs";
 import { classifyRedirect } from "../scripts/redirect-policy.mjs";
 import { parseHtml, getAttribute, relTokens, effectiveBaseUrl, decodeCharacterReferences, resourceReferences, parseSrcset, scanScriptData } from "../scripts/html-scan.mjs";
 import { classifyWranglerWhoami, extractAccountId } from "../scripts/wrangler-auth.mjs";
@@ -2970,6 +2973,187 @@ for (const [input, expected, label] of authCases) {
 }
 const multiAccount = "| Account Name | Account ID |\n| a | aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa |\n| b | bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb |";
 assert("登录判定：多账号 whoami 不替用户选 Account ID", extractAccountId(multiAccount) === null, JSON.stringify(extractAccountId(multiAccount)), "unit");
+
+// ---------------------------------------------------------------- cf（Cloudflare CLI 1.0）
+// 实测事实（2026-12-10，cf 1.0.0）：`cf auth whoami` 默认输出 JSON，**未登录时退出码仍是 0**，
+// 假 Token 时 authenticated=true 但 accounts 为空、tokenValid=null。所以「退出码 0 = 已登录」
+// 在这里必然 fail-open，必须解析字段。
+const cfAuthCases = [
+  [{ ok: true, stdout: JSON.stringify({ authenticated: false, error: "Not logged in", profile: { name: "default", source: "default", overridden: false } }) }, "logged-out", "未登录 JSON（退出码 0）"],
+  [{ ok: true, stdout: JSON.stringify({ authenticated: true, authSource: "CLOUDFLARE_API_TOKEN environment variable", tokenValid: null, accounts: [], profile: { name: "default" } }) }, "unknown", "假 Token：已认证但无账号、Token 未校验"],
+  [{ ok: true, stdout: JSON.stringify({ authenticated: true, accounts: [{ id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }], tokenValid: false }) }, "unknown", "tokenValid=false"],
+  [{ ok: true, stdout: JSON.stringify({ authenticated: true, authSource: "OAuth", accounts: [{ id: "abcdef0123456789abcdef0123456789" }], profile: { name: "work" } }) }, "logged-in", "单账号 OAuth"],
+  [{ ok: true, stdout: JSON.stringify({ authenticated: true, accounts: [{ id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }, { id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }] }) }, "logged-in", "多账号"],
+  [{ ok: true, stdout: "", stderr: "" }, "unknown", "空输出"],
+  [{ ok: true, stdout: "Some banner\n{\"authenticated\":true,\"accounts\":[{\"id\":\"abcdef0123456789abcdef0123456789\"}]}\n", stderr: "" }, "logged-in", "JSON 混在日志里"],
+  [{ ok: false, stdout: "", stderr: "boom", error: "ENOENT" }, "error", "执行失败"],
+  [{ ok: false, stdout: "Not logged in", stderr: "", error: "exit 1" }, "logged-out", "非零退出 + 明确未登录"],
+];
+for (const [input, expected, label] of cfAuthCases) {
+  const got = classifyCfWhoami(input);
+  assert(`cf 登录判定：${label} 判 ${expected}`, got.state === expected, JSON.stringify(got), "unit");
+}
+const cfMulti = classifyCfWhoami({ ok: true, stdout: JSON.stringify({ authenticated: true, accounts: [{ id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }, { id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }] }) });
+assert("cf 登录判定：多账号不替用户选 accountId", cfMulti.state === "logged-in" && cfMulti.accountId === null && cfMulti.accountIds.length === 2, JSON.stringify(cfMulti), "adversarial");
+const cfFakeToken = classifyCfWhoami({ ok: true, stdout: JSON.stringify({ authenticated: true, tokenValid: null, accounts: [] }) });
+assert("cf 登录判定：无账号证据绝不判可部署", cfFakeToken.state === "unknown" && /Token 未校验/.test(cfFakeToken.reason), JSON.stringify(cfFakeToken), "adversarial");
+
+// CLI 解析：项目内 .bin → PATH（须 --version 成功）→ npx --no-install；含空格路径也要能识别。
+const cliLocal = resolveCli("cf", { cwd: path.join(work, "cf env space"), platform: "win32", existsSync: () => true });
+assert("CLI 解析：项目内 .bin 优先且 Windows 用 .cmd", cliLocal.source === "local" && /cf\.cmd$/.test(cliLocal.cmd), JSON.stringify(cliLocal), "unit");
+const cliSpace = resolveCli("cf", { cwd: path.join(work, "cf env space"), platform: "linux", existsSync: () => true });
+assert("CLI 解析：含空格路径仍返回绝对路径（引号由调用方处理）", cliSpace.source === "local" && /cf env space[/\\]node_modules/.test(cliSpace.cmd), JSON.stringify(cliSpace), "boundary");
+const cliPath = resolveCli("cf", { cwd: path.join(work, "nope"), platform: "linux", existsSync: () => false, run: (n, a) => ({ ok: a[0] === "--version" && n === "cf" }) });
+assert("CLI 解析：PATH 上 --version 成功才算可用", cliPath.source === "path" && cliPath.cmd === "cf", JSON.stringify(cliPath), "unit");
+const cliNpx = resolveCli("cf", { cwd: path.join(work, "nope"), platform: "linux", existsSync: () => false, run: () => ({ ok: false }) });
+assert("CLI 解析：都不行时退回 npx --no-install（不联网下载）", cliNpx.source === "npx" && cliNpx.cmd === "npx" && cliNpx.prefix.join(" ") === "--no-install cf", JSON.stringify(cliNpx), "unit");
+
+// 识别层：项目该用哪个 CLI 只看配置，不看 CLI 版本。
+const cfCfg = `import { defineConfig } from "cf";
+// 注释里的 name: "commented-out" 不能被读到
+const DOC = \`worker: { name: "in-string" }\`;
+export default defineConfig({
+  worker: {
+    name: "cf-site",
+    compatibilityDate: "2026-12-10",
+    assets: { directory: "./dist", notFoundHandling: "404-page" },
+  },
+});
+`;
+json("cfdet-cf/package.json", { name: "cfdet-cf", scripts: { build: "vite build" }, devDependencies: { vite: "^6.0.0" } });
+w("cfdet-cf/index.html", `<!doctype html><html><body><div id="root"></div></body></html>\n`);
+w("cfdet-cf/cloudflare.config.ts", cfCfg);
+json("cfdet-wrangler/package.json", { name: "cfdet-wrangler", scripts: { build: "vite build" } });
+w("cfdet-wrangler/index.html", `<!doctype html><html><body><div id="root"></div></body></html>\n`);
+w("cfdet-wrangler/wrangler.jsonc", `{ "name": "wrangler-site", "compatibility_date": "2026-11-14", "assets": { "directory": "./dist" } }\n`);
+json("cfdet-both/package.json", { name: "cfdet-both", scripts: { build: "vite build" } });
+w("cfdet-both/index.html", `<!doctype html><html><body><div id="root"></div></body></html>\n`);
+w("cfdet-both/wrangler.jsonc", `{ "name": "both-site", "compatibility_date": "2026-11-14", "assets": { "directory": "./dist" } }\n`);
+w("cfdet-both/cloudflare.config.ts", cfCfg);
+json("cfdet-none/package.json", { name: "cfdet-none", scripts: { build: "vite build" } });
+w("cfdet-none/index.html", `<!doctype html><html><body><div id="root"></div></body></html>\n`);
+
+const dCf = detect(path.join(work, "cfdet-cf"));
+assert("识别：cloudflare.config.ts 判为 cf 项目且字段来自真实声明（注释/字符串不干扰）",
+  dCf.cloudflare?.cli?.state === "cf-config" && dCf.cloudflare?.cli?.recommended === "cf"
+    && dCf.cloudflare?.cf?.worker?.name === "cf-site"
+    && dCf.cloudflare?.cf?.worker?.assetsDirectory === "./dist"
+    && dCf.cloudflare?.cf?.worker?.hasMain === false,
+  JSON.stringify({ cli: dCf.cloudflare?.cli, cf: dCf.cloudflare?.cf }), "core");
+assert("识别：cf 配置让 target 置信度升到 high 且指向 workers",
+  dCf.target?.suggested === "workers" && dCf.target?.confidence === "high",
+  JSON.stringify(dCf.target), "core");
+const dWrangler = detect(path.join(work, "cfdet-wrangler"));
+assert("识别：只有 wrangler 配置时判 wrangler-only 并给出 cf 禁用命令",
+  dWrangler.cloudflare?.cli?.state === "wrangler-only" && dWrangler.cloudflare?.cli?.recommended === "wrangler"
+    && dWrangler.cloudflare?.cli?.migrateRequired === true
+    && (dWrangler.cloudflare?.cli?.forbiddenCommands || []).includes("cf deploy"),
+  JSON.stringify(dWrangler.cloudflare?.cli), "core");
+const dBoth = detect(path.join(work, "cfdet-both"));
+assert("识别：两套配置并存时报冲突，不替用户选",
+  dBoth.cloudflare?.cli?.state === "both" && (dBoth.cloudflare?.cli?.conflicts || []).length === 1,
+  JSON.stringify({ cli: dBoth.cloudflare?.cli, risks: dBoth.cloudflare?.risks }), "adversarial");
+const dNone = detect(path.join(work, "cfdet-none"));
+assert("识别：无配置时 recommended=cf 但不要求迁移",
+  dNone.cloudflare?.cli?.state === "none" && dNone.cloudflare?.cli?.recommended === "cf"
+    && dNone.cloudflare?.cli?.migrateRequired === false,
+  JSON.stringify(dNone.cloudflare?.cli), "boundary");
+
+// 套餐分流：cf 走 Build Output 直传，官方 4.34.0 门槛限定在 Wrangler；cf + Pages 是冲突。
+const planCfWorkers = resolvePlan("paid", { target: "workers", cli: "cf" });
+assert("套餐分流：--cli cf --target workers 直接放宽到 100,000（无 Wrangler 版本门槛）",
+  planCfWorkers.planInfo.limit === 100000 && planCfWorkers.planInfo.cli === "cf",
+  JSON.stringify(planCfWorkers.planInfo), "core");
+const planCfPages = resolvePlan("paid", { target: "pages", cli: "cf" });
+assert("套餐分流：--cli cf --target pages 判冲突并退回 20,000",
+  planCfPages.planInfo.limit === 20000 && (planCfPages.planInfo.missing || []).some((m) => /cf .*Pages|Pages .*cf/.test(m)),
+  JSON.stringify(planCfPages.planInfo), "adversarial");
+const cfBadCli = spawnSync(process.execPath, [path.join(root, "scripts/check-build.mjs"), "--dir", path.join(work, "cfdet-cf"), "--mode", "static", "--cli", "nope"], { encoding: "utf8", timeout: 30000 });
+assert("check-build：非法 --cli 以退出码 2 报用法错误", cfBadCli.status === 2 && /未知 CLI/.test(cfBadCli.stderr || ""), `code=${cfBadCli.status} err=${(cfBadCli.stderr || "").slice(0, 120)}`, "boundary");
+
+// cf 部署输出：URL 与 Version ID 只在 stderr，stdout 是空的。
+const cfDeployLog = { stdout: "", stderr: "Deployed v9-empty triggers\n  https://v9-empty.shiny-echinodon.workers.dev\nCurrent Version ID: 2bbac45f-592f-4741-86e5-fcfc2454f5e3\n" };
+const cfParsed = parseCfDeployOutput(cfDeployLog);
+assert("cf 部署输出：从 stderr 解析 URL / Version ID / Worker",
+  cfParsed.url === "https://v9-empty.shiny-echinodon.workers.dev"
+    && cfParsed.versionId === "2bbac45f-592f-4741-86e5-fcfc2454f5e3"
+    && cfParsed.worker === "v9-empty",
+  JSON.stringify(cfParsed), "core");
+assert("cf 部署输出：只有 stdout 时不得编造 URL", parseCfDeployOutput({ stdout: "Deployed successfully", stderr: "" }).url === null, JSON.stringify(parseCfDeployOutput({ stdout: "Deployed successfully", stderr: "" })), "adversarial");
+
+// 探针端到端：cf 项目里 wrangler 缺失只是 skip，cf 与 cf-auth 才是判定依据。
+// 放在系统临时目录：仓库根有 node_modules（装着 wrangler），npx 会向上找到它，
+// 这里要的是「本机没装 wrangler」的场景。
+const cfProj = fs.mkdtempSync(path.join(os.tmpdir(), "cf-proj-"));
+const cfBin = path.join(cfProj, "node_modules", ".bin");
+fs.mkdirSync(cfBin, { recursive: true });
+const fakeCf = [
+  'import fs from "node:fs";',
+  'if (process.env.PROBE_CALL_LOG) { try { fs.appendFileSync(process.env.PROBE_CALL_LOG, "cf " + process.argv.slice(2).join(" ") + "\\n"); } catch { /* 测试辅助 */ } }',
+  "const a = process.argv.slice(2);",
+  'if (a.includes("--version")) { console.log("1.0.0"); process.exit(0); }',
+  'if (a[0] === "auth" && a[1] === "whoami") {',
+  '  if (process.env.CF_FAKE_CF_LOGGED_OUT) { console.log(JSON.stringify({ authenticated: false, error: "Not logged in", profile: { name: "default" } })); process.exit(0); }',
+  '  if (process.env.CF_FAKE_CF_FAKE_TOKEN) { console.log(JSON.stringify({ authenticated: true, tokenValid: null, accounts: [] })); process.exit(0); }',
+  '  console.log(JSON.stringify({ authenticated: true, authSource: "OAuth", accounts: [{ id: "abcdef0123456789abcdef0123456789" }], profile: { name: "default" } }));',
+  "  process.exit(0);",
+  "}",
+  "process.exit(1);",
+].join("\n");
+fs.writeFileSync(path.join(cfBin, "fake-cf.mjs"), fakeCf);
+if (process.platform === "win32") {
+  fs.writeFileSync(path.join(cfBin, "cf.cmd"), `@echo off\r\nnode "%~dp0fake-cf.mjs" %*\r\n`);
+} else {
+  fs.writeFileSync(path.join(cfBin, "cf"), `#!/usr/bin/env node\n${fakeCf}`);
+  fs.chmodSync(path.join(cfBin, "cf"), 0o755);
+}
+fs.writeFileSync(path.join(cfProj, "cloudflare.config.ts"), cfCfg);
+fs.writeFileSync(path.join(cfProj, "index.html"), `<!doctype html><html><body><div id="root"></div></body></html>\n`);
+const runCfProbe = (extraEnv = {}) => {
+  const r = spawnSync(process.execPath, [path.join(root, "scripts/probe.mjs"), "--json", "--timeout", "3000"], {
+    encoding: "utf8", cwd: cfProj, timeout: 40000,
+    env: { ...process.env, CLOUDFLARE_API_TOKEN: "", CLOUDFLARE_ACCOUNT_ID: "", ...extraEnv },
+  });
+  let parsed = null;
+  try { parsed = JSON.parse(r.stdout); } catch { /* 断言里报告原始输出 */ }
+  return { code: r.status, json: parsed, out: r.stdout, err: r.stderr };
+};
+const cfProbeOk = runCfProbe();
+const cfCheck = (id) => cfProbeOk.json?.checks?.find((c) => c.id === id);
+assert("探针（cf 项目）：wrangler 缺失只是 skip，不拦 cf 部署",
+  cfCheck("wrangler")?.status === "skip" && cfCheck("cf")?.status === "pass" && cfCheck("auth")?.status === "skip",
+  JSON.stringify({ wrangler: cfCheck("wrangler"), cf: cfCheck("cf"), auth: cfCheck("auth") }), "core");
+assert("探针（cf 项目）：cf-auth 认出单账号并给出 accountId",
+  cfCheck("cf-auth")?.status === "pass" && cfCheck("cf-auth")?.accountId === "abcdef0123456789abcdef0123456789",
+  JSON.stringify(cfCheck("cf-auth")), "core");
+const cfProbeOut = runCfProbe({ CF_FAKE_CF_LOGGED_OUT: "1" });
+assert("探针（cf 项目）：cf 未登录（退出码 0）判 blocked",
+  cfProbeOut.json?.checks?.find((c) => c.id === "cf-auth")?.status === "fail"
+    && cfProbeOut.json?.status === "blocked" && cfProbeOut.code === 2,
+  JSON.stringify({ auth: cfProbeOut.json?.checks?.find((c) => c.id === "cf-auth"), status: cfProbeOut.json?.status, code: cfProbeOut.code }), "adversarial");
+const cfProbeFake = runCfProbe({ CF_FAKE_CF_FAKE_TOKEN: "1" });
+assert("探针（cf 项目）：假 Token（有认证无账号）只 warn，不判 ready",
+  cfProbeFake.json?.checks?.find((c) => c.id === "cf-auth")?.status === "warn"
+    && cfProbeFake.json?.checks?.find((c) => c.id === "cf-auth")?.authState === "unknown",
+  JSON.stringify(cfProbeFake.json?.checks?.find((c) => c.id === "cf-auth")), "adversarial");
+
+// 预检：cf 项目的 canDeploy 只认 cf 与 cf-auth。
+const cfEnvRun = spawnSync(process.execPath, [path.join(root, "scripts/check-env.mjs"), "--json"], {
+  encoding: "utf8", cwd: cfProj, timeout: 40000, env: { ...process.env },
+});
+let cfEnvJ = null;
+try { cfEnvJ = JSON.parse(cfEnvRun.stdout); } catch { /* 断言里报告原始输出 */ }
+assert("预检（cf 项目）：projectCli=cf，deployCli=cf，可部署",
+  cfEnvJ?.summary?.projectCli === "cf" && cfEnvJ?.summary?.deployCli === "cf" && cfEnvJ?.summary?.canDeploy === true,
+  cfEnvJ ? JSON.stringify(cfEnvJ.summary) : `out=${(cfEnvRun.stdout || "").slice(0, 160)} err=${(cfEnvRun.stderr || "").slice(0, 160)}`, "core");
+const cfEnvOut = spawnSync(process.execPath, [path.join(root, "scripts/check-env.mjs"), "--json"], {
+  encoding: "utf8", cwd: cfProj, timeout: 40000, env: { ...process.env, CF_FAKE_CF_LOGGED_OUT: "1" },
+});
+let cfEnvOutJ = null;
+try { cfEnvOutJ = JSON.parse(cfEnvOut.stdout); } catch { /* 断言里报告原始输出 */ }
+assert("预检（cf 项目）：cf 未登录时不可部署",
+  cfEnvOutJ?.summary?.canDeploy === false && cfEnvOutJ?.checks?.find((c) => c.id === "cf-auth")?.status === "fail",
+  cfEnvOutJ ? JSON.stringify({ summary: cfEnvOutJ.summary, auth: cfEnvOutJ.checks.find((c) => c.id === "cf-auth") }) : `out=${(cfEnvOut.stdout || "").slice(0, 160)}`, "adversarial");
 
 // ---------------------------------------------------------------- 部署探针判定（纯逻辑 + 本地假 wrangler 端到端）
 assert("部署探针：能从输出解析 workers.dev URL", parseDeployUrl("Published https://cf-probe-abc.my-account.workers.dev (1.2s)") === "https://cf-probe-abc.my-account.workers.dev");

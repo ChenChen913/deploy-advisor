@@ -1,6 +1,7 @@
 {
   // Workers + 静态资源。复制到仓库根目录并改名为 wrangler.jsonc。
   // 纯静态站删除 main 和 binding 即可。
+  // 已经有 cloudflare.config.ts 的项目不要用本文件（两者并存会让 cf 误判为迁移来源）。
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "替换成项目名",
   "compatibility_date": "2026-11-14",

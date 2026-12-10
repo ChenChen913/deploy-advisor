@@ -4,7 +4,7 @@
  *
  * 用法：
  *   node scripts/check-build.mjs --dir dist [--mode static|spa|ssg|ssr] [--plan free|paid] \
- *     [--target pages|workers] [--wrangler-version 4.34.0] [--pages-wrangler-major 4] [--json]
+ *     [--target pages|workers] [--cli cf|wrangler] [--wrangler-version 4.34.0] [--pages-wrangler-major 4] [--json]
  *
  * 套餐与文件数（2026-11 官方 Limits；两个产品的 20,000 / 100,000 相同，启用条件不同）：
  *   Free  20,000 文件 —— 默认，不需要任何额外信息。
@@ -13,6 +13,9 @@
  *                        （官方 Pages Limits；该环境变量是 Pages 专属）
  *     --target workers → Wrangler >= 4.34.0（官方 Workers Limits 原文 "you must use version
  *                        4.34.0 or higher"）；不需要 Pages 的环境变量
+ *                        --cli cf 例外：cf 走 Build Output 直传、不经过 Wrangler，
+ *                        该版本门槛不适用（官方原文限定 "in Wrangler"）
+ *     --cli cf + --target pages → 不允许：cf 1.0 不支持部署旧版 Pages
  *     目标未知         → 不放宽，仍按 Free 20,000（不知道该套用哪套条件）
  *   版本按完整点分数字比较（4.9.0 < 4.34.0）；非法版本视为无法确认。
  *   证据不足时不放宽：仍按 Free 20,000 判定，并给 warn 说明缺什么。
@@ -44,6 +47,7 @@ const PLANS = {
   paid: { limit: 100000, label: "Paid" },
 };
 const TARGETS = ["pages", "workers"];
+const CLIS = ["cf", "wrangler"];
 const WORKERS_MIN_VERSION = [4, 34, 0];
 const MODES = ["static", "spa", "ssg", "ssr"];
 const fmt = (n) => n.toLocaleString("en-US");
@@ -88,6 +92,7 @@ export function resolvePlan(declaredPlan, opts = {}) {
     version = { raw: String(major), parts: [major], major };
   }
   const pagesMajor = String(opts.pagesMajor ?? "").trim();
+  const cli = CLIS.includes(opts.cli) ? opts.cli : null;
   const basis = [];
   const missing = [];
   let requirement = "";
@@ -95,15 +100,27 @@ export function resolvePlan(declaredPlan, opts = {}) {
   if (declaredPlan !== "paid") {
     requirement = "默认 Free 上限，不需要套餐证据";
   } else if (target === "pages") {
-    requirement = "Pages 需要 Wrangler v4 + PAGES_WRANGLER_MAJOR_VERSION=4";
-    if (version && version.major >= 4) basis.push(`Wrangler ${version.raw}`);
-    else missing.push("Wrangler 主版本 >= 4 未确认或版本非法（--wrangler-version 4，或项目 package.json 声明 wrangler@^4）");
-    if (pagesMajor === "4") basis.push("PAGES_WRANGLER_MAJOR_VERSION=4");
-    else missing.push("PAGES_WRANGLER_MAJOR_VERSION=4 未确认（Pages 项目设置/CI 环境变量；--pages-wrangler-major 4）");
+    if (cli === "cf") {
+      // cf 1.0 明确拒绝旧版 Pages（实测："Legacy Pages is not supported in `cf`"）。
+      requirement = "cf 不能部署旧版 Pages，Pages 目标必须用 wrangler";
+      missing.push("--cli cf 与 --target pages 冲突：cf 只能部署到 Workers（含 Workers Static Assets），Pages 请用 wrangler");
+    } else {
+      requirement = "Pages 需要 Wrangler v4 + PAGES_WRANGLER_MAJOR_VERSION=4";
+      if (version && version.major >= 4) basis.push(`Wrangler ${version.raw}`);
+      else missing.push("Wrangler 主版本 >= 4 未确认或版本非法（--wrangler-version 4，或项目 package.json 声明 wrangler@^4）");
+      if (pagesMajor === "4") basis.push("PAGES_WRANGLER_MAJOR_VERSION=4");
+      else missing.push("PAGES_WRANGLER_MAJOR_VERSION=4 未确认（Pages 项目设置/CI 环境变量；--pages-wrangler-major 4）");
+    }
   } else if (target === "workers") {
-    requirement = "Workers Static Assets 需要 Wrangler >= 4.34.0（不需要 Pages 环境变量）";
-    if (version && compareVersions(version.parts, WORKERS_MIN_VERSION) >= 0) basis.push(`Wrangler ${version.raw} >= 4.34.0`);
-    else missing.push("Wrangler >= 4.34.0 未确认或版本非法（官方 Workers Limits；--wrangler-version 4.34.0，或 package.json 声明 wrangler@^4.34.0）");
+    if (cli === "cf") {
+      // 官方原文把 4.34.0 门槛限定在 Wrangler；cf 直接写 Build Output、不走 Wrangler。
+      requirement = "cf 部署 Workers Static Assets（Build Output 直传），无 Wrangler 版本门槛";
+      basis.push("cf 1.0（不经过 Wrangler）");
+    } else {
+      requirement = "Workers Static Assets 需要 Wrangler >= 4.34.0（不需要 Pages 环境变量）";
+      if (version && compareVersions(version.parts, WORKERS_MIN_VERSION) >= 0) basis.push(`Wrangler ${version.raw} >= 4.34.0`);
+      else missing.push("Wrangler >= 4.34.0 未确认或版本非法（官方 Workers Limits；--wrangler-version 4.34.0，或 package.json 声明 wrangler@^4.34.0）");
+    }
   } else {
     requirement = "部署目标未知：不擅自套用任何放宽条件";
     missing.push("未提供 --target pages|workers，无法确认部署目标及其启用条件");
@@ -116,6 +133,7 @@ export function resolvePlan(declaredPlan, opts = {}) {
     effective,
     limit,
     target,
+    cli,
     requirement,
     basis,
     missing,
@@ -185,6 +203,7 @@ function main() {
   const dirArg = getArg("--dir");
   const declaredPlan = getArg("--plan", "free");
   const targetArg = getArg("--target");
+  const cliArg = getArg("--cli");
 
   if (!MODES.includes(modeArg)) {
     console.error(`未知模式：${modeArg}；只支持 ${MODES.join(" / ")}`);
@@ -198,6 +217,10 @@ function main() {
     console.error(`未知部署目标：${targetArg}；只支持 ${TARGETS.join(" / ")}`);
     return 2;
   }
+  if (cliArg && !CLIS.includes(cliArg)) {
+    console.error(`未知 CLI：${cliArg}；只支持 ${CLIS.join(" / ")}`);
+    return 2;
+  }
 
   const mode = modeArg;
   const dir = dirArg ? path.resolve(dirArg) : null;
@@ -207,6 +230,7 @@ function main() {
   // 放宽条件按部署目标分流；目标未知或证据不足一律退回 Free。
   const { planInfo, limitReason } = resolvePlan(declaredPlan, {
     target: targetArg,
+    cli: cliArg,
     wranglerVersion: readWranglerVersion(dir),
     pagesMajor: getArg("--pages-wrangler-major", process.env.PAGES_WRANGLER_MAJOR_VERSION || ""),
   });
@@ -227,7 +251,7 @@ function main() {
   }
 
   if (!dirArg) {
-    console.error("用法：node scripts/check-build.mjs --dir <输出目录> [--mode static|spa|ssg|ssr] [--plan free|paid] [--target pages|workers] [--wrangler-version 4.34.0] [--pages-wrangler-major 4] [--json]");
+    console.error("用法：node scripts/check-build.mjs --dir <输出目录> [--mode static|spa|ssg|ssr] [--plan free|paid] [--target pages|workers] [--cli cf|wrangler] [--wrangler-version 4.34.0] [--pages-wrangler-major 4] [--json]");
     return 2;
   }
 
@@ -339,6 +363,19 @@ function main() {
     else push(f, "skip", `没有 ${f}`);
   }
 
+  // Workers Static Assets：没有 .assetsignore 时 cf / wrangler 会套默认忽略规则，
+  // 会静默跳过 .env*、node_modules、.git、.cloudflare、cloudflare.config.ts、package.json 等。
+  // 这里只提示，不判断对错——很多项目正是靠默认规则避开密钥文件。
+  if (targetArg === "workers") {
+    const candidates = [...new Set([dir, path.dirname(dir), process.cwd()])];
+    const ignoreFile = candidates.find((d) => d && fs.existsSync(path.join(d, ".assetsignore")));
+    if (ignoreFile) {
+      push("assetsignore", "pass", `找到 .assetsignore（${rel(ignoreFile) || ignoreFile}）；上传内容以它为准`);
+    } else {
+      push("assetsignore", "warn", "没有 .assetsignore：会套默认忽略规则（跳过 .env*、node_modules、.git、.cloudflare、cloudflare.config.ts、package.json、tsconfig.json 等）。如果还需要排除别的文件（如 .map 或不希望公开的目录），补一个 .assetsignore", { severity: "medium" });
+    }
+  }
+
   if (hasTopLevel("CNAME")) {
     push("cname", "warn", "产物里有 CNAME；它不应该出现在 Cloudflare 构建产物中", { severity: "medium" });
   }
@@ -421,6 +458,7 @@ function main() {
       fileLimit: limit,
       effectivePlan,
       target: planInfo.target,
+      cli: planInfo.cli,
       blocking,
       warnings: checks.filter((c) => c.status === "warn").length,
     },
