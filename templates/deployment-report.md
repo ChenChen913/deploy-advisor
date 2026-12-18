@@ -1,5 +1,7 @@
 # 部署报告：{{项目名}}
 
+纯 API 使用 `--mode api --api /health`，替换实际接口路径，省略 `--dist`。将首页、网页 404、SEO 和静态资源标为不适用。
+
 ## 概要
 
 | 项目 | 值 |
@@ -14,7 +16,7 @@
 | 部署 CLI 与版本 | {{wrangler x.y.z / cf 1.0.0}} |
 | 构建命令 | `{{build_command}}` |
 | 输出目录 | `{{output_dir}}` |
-| 站点模式 | {{static / ssg / spa / ssr}} |
+| 站点模式 | {{static / ssg / spa / ssr / api}} |
 | 部署地址 | {{https://...}} |
 | Pages 项目名 / 默认域名 | {{项目名 / wrangler 输出的 *.pages.dev；两者不保证相同}} |
 | 部署目录 / Source commit | {{实际执行 wrangler 的目录 / 部署记录里的 commit}} |

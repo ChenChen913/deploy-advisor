@@ -44,3 +44,39 @@ export function resolveCli(name, deps = {}) {
 
   return { cmd: "npx", prefix: ["--no-install", name], label: `npx --no-install ${name}`, source: "npx" };
 }
+
+// cf 1.0.0 engines，不能仅按 Node 主版本判断。
+export const CF_NODE_REQUIREMENT = "cf 需要 Node ^22.23 / ^24.22 / ^26.12，请先升级到支持的版本";
+export function supportsCfNode(version = process.versions.node) {
+  const [major, minor] = version.split(".").map(Number);
+  return (major === 22 && minor >= 23) || (major === 24 && minor >= 22) || (major === 26 && minor >= 12);
+}
+
+export function projectConfig(root) {
+  const find = files => files.find(file => fs.existsSync(path.join(root, file))) || null;
+  const cfFile = find(["cloudflare.config.ts", "cloudflare.config.mts", "cloudflare.config.js", "cloudflare.config.mjs"]);
+  const wranglerFile = find(["wrangler.jsonc", "wrangler.json", "wrangler.toml"]);
+  const state = cfFile ? (wranglerFile ? "both" : "cf-config") : (wranglerFile ? "wrangler-only" : "none");
+  return { cfFile, wranglerFile, state };
+}
+
+export function cliOption(argv) {
+  const i = argv.indexOf("--cli");
+  if (i < 0) return null;
+  if (argv.lastIndexOf("--cli") !== i || !["cf", "wrangler"].includes(argv[i + 1])) {
+    throw new Error("未知 CLI 或重复参数，请只传一次 --cli cf 或 --cli wrangler");
+  }
+  return argv[i + 1];
+}
+
+export function deploymentContext(root, argv) {
+  const { state } = projectConfig(root);
+  const projectCli = state === "cf-config" ? "cf" : state === "wrangler-only" ? "wrangler" : null;
+  const choice = cliOption(argv);
+  if (projectCli && choice && projectCli !== choice) {
+    throw new Error(`--cli ${choice} 与当前项目配置冲突，请使用 ${projectCli}`);
+  }
+  const deployCli = choice || projectCli || (state === "none" ? "wrangler" : null);
+  const conflict = deployCli ? null : "检测到两套配置，请确认后显式指定 --cli cf 或 --cli wrangler";
+  return { projectCli, deployCli, conflict };
+}

@@ -114,13 +114,13 @@ Main scripts and exit codes:
 
 | Script | Purpose | Key flags | Exit codes |
 |---|---|---|---|
-| `probe.mjs` | Check account, network, permissions, and code-host reachability | `--repo` | 0 ready / 1 limited / 2 blocked |
+| `probe.mjs` | Check account, network, permissions, and code-host reachability | `--repo`, `--cli` | 0 ready / 1 limited / 2 blocked |
 | `detect-project.mjs` | Detect framework, build command, output directory, and render mode | directory, `--human`, `--json` | see `--help` |
 | `select-platform.mjs` | Four-dimension fit assessment and platform shortlist | `--render`, `--backend`, `--audience`, `--budget`, `--usage`, `--existing`, `--human` | 0 result / 1 insufficient input / 2 usage error |
 | `migration-plan.mjs` | Generate pre-check, dual-live steps, DNS gate, and rollback | `--source`, `--target`, `--project-type`, `--human` | 0 plan / 1 blocked / 2 usage error |
-| `check-build.mjs` | Check file count, asset references, and build output | `--dir`, `--mode`, `--plan`, `--target`, `--cli` | 0 no blocker / 1 blocker |
+| `check-build.mjs` | Check file count, asset references, and build output | `--dir`, `--mode`, `--plan`, `--target`, `--cli` | 0 no blocker / 1 blocker / 2 usage error |
 | `parse-deploy-output.mjs` | Extract the deployment URL and Version ID from `cf deploy` output (cf writes the URL to stderr only) | stdin, `--json` | 0 found / 1 not found |
-| `verify-deployment.mjs` | Verify root, routes, assets, and APIs with real HTTP requests | `--url`, `--mode`, `--api`, `--json` | 0 pass / 1 failure / 2 usage error |
+| `verify-deployment.mjs` | Verify root, routes, assets, and APIs with real HTTP requests | `--url`, `--mode`, `--api`, `--json` | 0 no failure (warnings possible) / 1 failure / 2 usage error |
 
 The final Cloudflare deployment is not automatic. After `probe`, `check-env`, `check-build`, and preview verification, run:
 
@@ -135,6 +135,19 @@ cf deploy 2>&1 | node "$SKILL_DIR/scripts/parse-deploy-output.mjs"
 ```
 
 Pages and Workers are separate products; do not reuse the same configuration assumptions. **The deployment CLI follows the project's existing config**: `cloudflare.config.ts` means `cf`, `wrangler.*` means `wrangler`, and one project uses only one of them. Since `cf` 1.0 (GA on 2026-12-08) it cannot deploy legacy Pages (`cf pages deploy` fails outright), so Pages targets keep using wrangler; choosing cf means choosing Workers. Other platforms are executed manually via their official Git integration or CLI.
+
+### From selection to migration and verification
+
+Pass `selection.primary.id` directly to the migration planner. Check `target.steps` and `status` before proceeding. Some known platforms have generic steps. A healthy site may still need a separate host for a long-running process.
+
+```sh
+node "$SKILL_DIR/scripts/migration-plan.mjs" --source render-free --target cloudflare-workers --project-type api --human
+node "$SKILL_DIR/scripts/verify-deployment.mjs" --url https://preview.example.com --mode api --api /health --json
+```
+
+Replace the sample URL and path. API mode skips HTML and page routing checks. Each `--api` needs a path and a valid JSON response. With `--dist`, incomplete asset comparisons produce a warning. Check `artifact.status` and coverage even when the exit code is 0.
+
+If both Cloudflare configurations exist, confirm which one applies and pass the same `--cli cf` or `--cli wrangler` to both `probe.mjs` and `check-env.mjs`. The combination `--cli cf --target pages` exits with code 2 on every plan. See the [reliability specification in Chinese](SPEC-reliability.md).
 
 ## Configuration
 
@@ -159,7 +172,7 @@ deploy-advisor/
 ├── scripts/          # 17 dependency-free Node ESM scripts
 ├── references/       # 20 docs: platform matrix, migration, mainland access, domains, pricing, runtime, cf cheatsheet
 ├── templates/        # deployment / migration plan and report templates
-├── tests/            # 860 automated tests, structure check, loopback TLS fixture
+├── tests/            # 967 automated tests, structure check, loopback TLS fixture
 ├── deployment-notes/ # real project deployment records
 └── facts.md          # README fact ledger
 ```
@@ -171,10 +184,12 @@ To add a platform, edit `references/platform-matrix.json`, declare `selection_po
 ## Development
 
 ```sh
-node tests/run-tests.mjs     # 860/860 passing
+node tests/run-tests.mjs     # 967/967 passing
 node tests/check-skill.mjs   # structure check
 node tests/browser-diff.mjs  # optional: real Chrome / Edge differential
 ```
+
+GitHub Actions checks four Node versions on pushes and pull requests. Tests use simulated CLIs and local HTTP/TLS servers. Local logs go to `tests/.work/`. See the [test notes](tests/results.md).
 
 Verify the platform counts:
 

@@ -11,6 +11,7 @@
 | `static` | 预渲染多页站 | 必须 404 | 通常有顶层 `404.html` |
 | `ssg` | Hugo / Jekyll / Astro 生成的静态站 | 必须 404 | 通常有 `404.html` |
 | `spa` | 客户端路由 | 200 + app shell | 不要求 `404.html`（Pages 会回退） |
+| `api` | 纯 JSON 接口 | 不请求网页 | 跳过静态检查 |
 | `ssr` | 服务端渲染 / 全栈 | 通常 404；200 需人工确认 | **不适用**，脚本直接报 `skip` |
 
 同一个站，`static` 判“未知路径返回 200”是失败，`spa` 判“未知路径返回 404”是警告。模式选错，结论就会反。SSR 没有可上传的静态产物目录，不要为了跑 `check-build.mjs` 去建空目录。
@@ -19,10 +20,10 @@
 
 | 检查 | 纯静态 | SPA | Jekyll/博客 | 静态 + Supabase | API + 数据库 |
 |---|---|---|---|---|---|
-| 首页 200 + 标题 | 必须 | 必须 | 必须 | 必须 | 必须 |
+| 首页 200 + 标题 | 必须 | 必须 | 必须 | 必须 | 有网页时 |
 | 未知路径 404（`static`/`ssg`） | 必须 | — | 必须 | 按模式 | 按模式 |
 | 深链回退（`spa`） | — | 必须 | — | 按模式 | — |
-| 同源资源 | 必须 | 必须 | 必须 | 必须 | 必须 |
+| 同源资源 | 必须 | 必须 | 必须 | 必须 | 有网页时 |
 | SPA 深链 + 刷新 | — | 必须 | — | 必须 | — |
 | 旧 `.html` 链接 | — | — | 必须 | — | — |
 | `_headers` / `_redirects` 生效 | 用了就查 | 用了就查 | 用了就查 | 用了就查 | 用了就查 |
@@ -65,7 +66,9 @@ node "<技能目录>/scripts/verify-deployment.mjs" \
   --api /api/items --json
 ```
 
-`--api` 可重复传；每个接口检查 2xx、`Content-Type` 是否为 JSON，以及（给了 `--expect-json` 时）把预期值和响应体都解析成 JSON 做**子集比较**——字段顺序与格式化空格不影响结论，字段缺失、值不匹配、无效 JSON、非 JSON 响应都会给出具体原因。旧版的「字符串包含」判断已废弃；现在 `--expect-json` 必须是一段合法 JSON。没给 `--api` 却给了 `--expect-json` 会报 `warn`。
+纯接口服务使用 `--mode api --api /health`，以实际路径替换示例。该模式不请求首页、网页 404 或资源，不与 `--dist`、`--backup`、`--expect-404` 混用。启用 CORS 时默认检测首个接口，`--cors-url` 可覆盖。
+
+`--api` 可反复指定，每个接口都要求 2xx、JSON 媒体类型及能被解析的非空 JSON 正文。路径或 `--expect-json` 缺值会在发请求前退出 2。给出预期值时再做**子集比较**——字段顺序与格式化空格不影响结论，字段缺失、值不匹配、无效 JSON、非 JSON 响应都会给出具体原因。旧版的「字符串包含」判断已废弃；现在 `--expect-json` 必须是一段合法 JSON。没给 `--api` 却给了 `--expect-json` 会报 `warn`。
 
 `--mode ssr` 下：未知路径 404 判通过，返回 200 只给 `warn`（要确认是自定义 404 还是 catch-all）；另外检查首页服务端渲染的可见文本长度（空壳会 `warn`；`title`、注释、`script`/`style` 等 RAWTEXT 内容不计入可见文本）和单次 TTFB。**单次 TTFB 不是性能结论**，冷启动会污染它。
 
@@ -181,7 +184,7 @@ node "<技能目录>/scripts/verify-deployment.mjs" \
 - 首页 `redirectOutcome` 为 `cross-origin-unverified` 时写「主站跨源重定向，目标未验证」，`warn` 不等于通过，也不能写成「首页 200」。
 - **网络错误 vs HTTP 断言失败**：`verify-deployment` 默认对连接类瞬时错误重试 1 次（`--retries 0..3`，每次尝试使用 `--timeout`）；HTTP 4xx/5xx、TLS 证书错误、DNS 解析错误和脚本自身单次超时都不重试；连接超时/连接重置可重试。detail 中“已重试 N 次”只说明网络路径，重试后仍失败才判 `fail`，不能把它写成站点 HTTP 返回失败。JSON 的 `retry` 字段记录策略，root/404/index-redirect/API/CORS/backup 失败项带 `attempts`/`errorKind`，root 还带 `retried`。
 - **SEO 策略**：若首页没有 canonical、meta robots、X-Robots-Tag 三者中任何一个，脚本在成功解析 HTML 后额外给 `seo` `warn`（不影响退出码）。同时保留 GitHub Pages 备用站时必须明确 self-canonical / noindex；没有策略时不能把“canonical 检查 skip”当成通过。
-- **产物同一性（重要）**：HTTP 200/404/canonical 全对，仍不能证明线上是最新构建。静态/SSG/SPA 部署后加 `--dist <构建输出目录>`：脚本从首页 HTML 取同源资源，在本地 dist 找同名文件，比较线上响应体与本文件的 SHA-256；不一致判 `fail`，取不到/映射不到明确写 `warn`，不能写成“已验证”。它证明首页引用的资源与本地构建一致，不证明未引用文件或后端代码；commit/部署地址只是元数据，不是字节证据。
+- **产物同一性（重要）**：HTTP 200/404/canonical 全对，仍不能证明线上是最新构建。静态/SSG/SPA 部署后加 `--dist <构建输出目录>`：脚本从首页 HTML 取同源资源，在本地 dist 找同名文件，比较线上响应体与本文件的 SHA-256；不一致判 `fail`，只要存在未取回或未映射的引用，或没有任何可比项，就明确写 `warn`。差异优先判失败。只有 `compared === total && total > 0 && mismatched === 0` 才算通过，不能写成“已验证”。它证明首页引用的资源与本地构建一致，不证明未引用文件或后端代码；commit/部署地址只是元数据，不是字节证据。
 - **浏览器冒烟**：HTTP 全绿不等于页面可用。SPA/SSG 报告至少记录一次真实浏览器检查（Chrome/Edge）：打开首页和关键 hash/deep link；最小检查首屏标题可见、`#root`/app 容器非空、无本应用 console error、390px 视口无横向溢出。有进场动画时等动画结束再量固定定位元素/视口；`transform` 祖先会让 `position: fixed` 的临时坐标偏移，不能当场判故障。没有执行就写“未验证”。
 
 ### 响应头

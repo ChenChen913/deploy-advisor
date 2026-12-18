@@ -3,7 +3,7 @@
  * check-build.mjs — 部署前检查静态构建产物。
  *
  * 用法：
- *   node scripts/check-build.mjs --dir dist [--mode static|spa|ssg|ssr] [--plan free|paid] \
+ *   node scripts/check-build.mjs --dir dist [--mode static|spa|ssg|ssr|api] [--plan free|paid] \
  *     [--target pages|workers] [--cli cf|wrangler] [--wrangler-version 4.34.0] [--pages-wrangler-major 4] [--json]
  *
  * 套餐与文件数（2026-11 官方 Limits；两个产品的 20,000 / 100,000 相同，启用条件不同）：
@@ -25,12 +25,14 @@
  *   static  预渲染的多页站，未知路径应当 404
  *   ssg     生成式静态站（Hugo/Jekyll/Astro 等），判定同 static
  *   spa     客户端路由，未知路径应回退到 app shell，不要求 404.html
+ *   api     纯接口服务，跳过静态检查，验收时必须传 --api
  *   ssr     服务端渲染，没有可上传的静态产物目录，本脚本只报告「不适用」
  *
  * 只读。检查静态资源限制、404 行为、_headers/_redirects 位置，以及首页引用的同源资源。
  */
 
 import fs from "node:fs";
+import { cliOption } from "./cli-resolve.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseHtml, resourceReferences, effectiveBaseUrl } from "./html-scan.mjs";
@@ -49,7 +51,7 @@ const PLANS = {
 const TARGETS = ["pages", "workers"];
 const CLIS = ["cf", "wrangler"];
 const WORKERS_MIN_VERSION = [4, 34, 0];
-const MODES = ["static", "spa", "ssg", "ssr"];
+const MODES = ["static", "spa", "ssg", "ssr", "api"];
 const fmt = (n) => n.toLocaleString("en-US");
 
 /**
@@ -97,20 +99,18 @@ export function resolvePlan(declaredPlan, opts = {}) {
   const missing = [];
   let requirement = "";
 
-  if (declaredPlan !== "paid") {
+  const conflict = cli === "cf" && target === "pages";
+  if (conflict) {
+    requirement = "cf 不能部署旧版 Pages，Pages 目标必须用 wrangler";
+    missing.push("--cli cf 与 --target pages 冲突：cf 只能部署到 Workers（含 Workers Static Assets），Pages 请用 wrangler");
+  } else if (declaredPlan !== "paid") {
     requirement = "默认 Free 上限，不需要套餐证据";
   } else if (target === "pages") {
-    if (cli === "cf") {
-      // cf 1.0 明确拒绝旧版 Pages（实测："Legacy Pages is not supported in `cf`"）。
-      requirement = "cf 不能部署旧版 Pages，Pages 目标必须用 wrangler";
-      missing.push("--cli cf 与 --target pages 冲突：cf 只能部署到 Workers（含 Workers Static Assets），Pages 请用 wrangler");
-    } else {
-      requirement = "Pages 需要 Wrangler v4 + PAGES_WRANGLER_MAJOR_VERSION=4";
-      if (version && version.major >= 4) basis.push(`Wrangler ${version.raw}`);
-      else missing.push("Wrangler 主版本 >= 4 未确认或版本非法（--wrangler-version 4，或项目 package.json 声明 wrangler@^4）");
-      if (pagesMajor === "4") basis.push("PAGES_WRANGLER_MAJOR_VERSION=4");
-      else missing.push("PAGES_WRANGLER_MAJOR_VERSION=4 未确认（Pages 项目设置/CI 环境变量；--pages-wrangler-major 4）");
-    }
+    requirement = "Pages 需要 Wrangler v4 + PAGES_WRANGLER_MAJOR_VERSION=4";
+    if (version && version.major >= 4) basis.push(`Wrangler ${version.raw}`);
+    else missing.push("Wrangler 主版本 >= 4 未确认或版本非法（--wrangler-version 4，或项目 package.json 声明 wrangler@^4）");
+    if (pagesMajor === "4") basis.push("PAGES_WRANGLER_MAJOR_VERSION=4");
+    else missing.push("PAGES_WRANGLER_MAJOR_VERSION=4 未确认（Pages 项目设置/CI 环境变量；--pages-wrangler-major 4）");
   } else if (target === "workers") {
     if (cli === "cf") {
       // 官方原文把 4.34.0 门槛限定在 Wrangler；cf 直接写 Build Output、不走 Wrangler。
@@ -129,6 +129,7 @@ export function resolvePlan(declaredPlan, opts = {}) {
   const effective = declaredPlan === "paid" && missing.length === 0 ? "paid" : "free";
   const limit = PLANS[effective].limit;
   const planInfo = {
+    conflict,
     declared: declaredPlan,
     effective,
     limit,
@@ -203,7 +204,9 @@ function main() {
   const dirArg = getArg("--dir");
   const declaredPlan = getArg("--plan", "free");
   const targetArg = getArg("--target");
-  const cliArg = getArg("--cli");
+  let cliArg;
+  try { cliArg = cliOption(argv); }
+  catch (error) { console.error("用法错误：" + error.message); return 2; }
 
   if (!MODES.includes(modeArg)) {
     console.error(`未知模式：${modeArg}；只支持 ${MODES.join(" / ")}`);
@@ -217,11 +220,6 @@ function main() {
     console.error(`未知部署目标：${targetArg}；只支持 ${TARGETS.join(" / ")}`);
     return 2;
   }
-  if (cliArg && !CLIS.includes(cliArg)) {
-    console.error(`未知 CLI：${cliArg}；只支持 ${CLIS.join(" / ")}`);
-    return 2;
-  }
-
   const mode = modeArg;
   const dir = dirArg ? path.resolve(dirArg) : null;
   const checks = [];
@@ -234,24 +232,28 @@ function main() {
     wranglerVersion: readWranglerVersion(dir),
     pagesMajor: getArg("--pages-wrangler-major", process.env.PAGES_WRANGLER_MAJOR_VERSION || ""),
   });
+  if (planInfo.conflict) {
+    console.error("用法错误：" + planInfo.missing[0]);
+    return 2;
+  }
   const { effective: effectivePlan, limit } = planInfo;
 
   // SSR 没有「可上传的静态产物目录」，文件数/404 检查在这里没有意义。
-  if (mode === "ssr") {
+  if (mode === "ssr" || mode === "api") {
     const result = {
       schemaVersion: 2,
       dir,
       mode,
       plan: planInfo,
       summary: { files: 0, totalBytes: 0, totalMiB: 0, assetsChecked: 0, blocking: 0, warnings: 0 },
-      checks: [{ id: "mode-ssr", status: "skip", detail: "SSR 模式没有静态产物目录；跳过文件数/404 检查，改用 verify-deployment.mjs --mode ssr 验收首页、API 和服务端渲染内容" }],
+      checks: [{ id: `mode-${mode}`, status: "skip", detail: mode === "api" ? "API 跳过静态检查，使用 verify-deployment.mjs --mode api --api <接口路径> 验收" : "SSR 模式没有静态产物目录；跳过文件数/404 检查，改用 verify-deployment.mjs --mode ssr 验收首页、API 和服务端渲染内容" }],
     };
-    emit(result, `模式=${mode}，SSR 没有静态产物目录，文件数上限 ${fmt(limit)}（${effectivePlan}）不适用`);
+    emit(result, `模式=${mode}，跳过静态产物目录检查，文件数上限 ${fmt(limit)}（${effectivePlan}）不适用`);
     return 0;
   }
 
   if (!dirArg) {
-    console.error("用法：node scripts/check-build.mjs --dir <输出目录> [--mode static|spa|ssg|ssr] [--plan free|paid] [--target pages|workers] [--cli cf|wrangler] [--wrangler-version 4.34.0] [--pages-wrangler-major 4] [--json]");
+    console.error("用法：node scripts/check-build.mjs --dir <输出目录> [--mode static|spa|ssg|ssr|api] [--plan free|paid] [--target pages|workers] [--cli cf|wrangler] [--wrangler-version 4.34.0] [--pages-wrangler-major 4] [--json]");
     return 2;
   }
 

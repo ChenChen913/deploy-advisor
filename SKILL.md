@@ -22,7 +22,7 @@ agent_created: true
 | 登录态 | 必须 | `npx wrangler whoami`（cf 项目用 `cf auth whoami`） | 本地 `npx wrangler login`（交互式，需在约 2 分钟内完成 Allow；不要挂后台无人值守）；远程/容器用 `--device`；CI 用 API Token。cf 项目用 `cf auth login`，**两套 CLI 凭据不通用**，且 `cf` 未登录时 `whoami` 退出码仍是 0，要看输出的 `authenticated` |
 | Account ID | API Token / CI 必须 | 控制台搜索 “Copy account ID”，或 Workers & Pages → Account Details | 复制后放进 `CLOUDFLARE_ACCOUNT_ID` |
 | Node.js | 必须 | `node -v` | 脚本本身最低 Node 18；完整部署建议 **22+**（Wrangler 只支持 Current / Active / Maintenance，22 是当前仍在维护的最老 LTS） |
-| Wrangler | 必须 | `npx wrangler --version` | 项目内 `npm i -D wrangler@latest`，或直接用 `npx wrangler` |
+| Wrangler | Wrangler 项目需要 | `npx wrangler --version` | 项目内 `npm i -D wrangler@latest`，或直接用 `npx wrangler` |
 | Cloudflare CLI（`cf`） | 只有 cf 项目需要 | `cf --version` | `npm i -g cf`；Node 需 `^22.23 / ^24.22 / ^26.12`；**cf 与 wrangler 不混用**，细节见 `references/cf-cli.md` |
 | Git | 必须 | `git --version` | 装 Git；Windows 推荐 Git for Windows（自带 Git Bash） |
 | 域名 / DNS | 只有绑自定义域名才需要 | 域名的 NS 在哪、是否有 CAA | Pages 的 apex 需要 NS 在 Cloudflare；子域可用外部 CNAME；Workers 必须 NS 在 Cloudflare |
@@ -116,7 +116,7 @@ Cloudflare 免费计划注册只需要邮箱、密码和邮箱验证，官方文
 | “保留 GitHub Pages 备用” | `references/github-pages-backup.md`，再做第 6 步 |
 | “部署失败 / 502 / 404 / CORS” | 先 `scripts/probe.mjs`，再 `scripts/check-env.mjs` + `references/troubleshooting.md` |
 | “迁数据库 / 后端” | 第 0–3 步；读 `references/runtime-compat.md`、`references/platform-selection.md`、`references/migration-guide.md`、`references/advanced-needs.md`；非 JS/TS 或混合前后端先读 `references/tech-stack-fit.md`；数据库操作必须确认 |
-| “迁到 Vercel / Netlify / Render / GitHub Pages” | 第 0–2 步选型 + 6A 迁移检查；用 `migration-plan.mjs` 生成迁移前检查、双活五步、DNS 确认门、回滚和报告骨架 |
+| “迁到 Vercel / Netlify / Render / GitHub Pages” | 第 0–2 步选型 + 6A 迁移检查；可直接使用矩阵 ID 或旧别名，纯 API 使用 `--project-type api`。用 `migration-plan.mjs` 生成迁移前检查、双活五步、DNS 确认门、回滚和报告骨架 |
 | “自定义域名 / 免费额度不够 / 后端数据库怎么放” | 第 2 步 + `references/custom-domain-guide.md` / `references/advanced-needs.md`；只给入口和顺序，不自动购买或升级 |
 
 ### 0. 链路探针与可行性熔断（先于一切工程动作）
@@ -229,12 +229,12 @@ Monorepo 里如果有多个应用，脚本只会列出 `project.workspaces`；�
 node "<技能目录>/scripts/check-env.mjs"
 ```
 
-退出码就是结论：`0` 可部署、`1` 可构建但不可部署、`2` 连构建条件都不满足。**不要忽略非零退出码继续往下走。** 只想本地构建、不打算部署时用 `--build-only`。`canBuild=true` 只代表 Node/Git/wrangler 等前置条件可用，**不会执行项目自己的 build 命令**。登录缺失会给出准确命令，**不要让用户在聊天里粘贴 Token**。登录判定要求正向证据：`whoami` 退出码 0 但没有邮箱 / Account ID / 明确登录文本时只会给 `warn`（`authState: "unknown"`），不能当成已登录继续部署。
+退出码就是结论：`0` 可部署、`1` 可构建但不可部署、`2` 构建条件不足或调用参数有误。**不要忽略非零退出码继续往下走。** 只想本地构建、不打算部署时用 `--build-only`。`canBuild=true` 只代表 Node/Git 构建基础条件可用，**不会执行项目自己的 build 命令**。登录缺失会给出准确命令，**不要让用户在聊天里粘贴 Token**。登录判定要求正向证据：`whoami` 退出码 0 但没有邮箱 / Account ID / 明确登录文本时只会给 `warn`（`authState: "unknown"`），不能当成已登录继续部署。
 
 用项目自己的构建命令，然后检查产物：
 
 ```bash
-node "<技能目录>/scripts/check-build.mjs" --dir "<输出目录>" --mode "<static|spa|ssg|ssr>" \
+node "<技能目录>/scripts/check-build.mjs" --dir "<输出目录>" --mode "<static|spa|ssg|ssr|api>" \
   [--plan free|paid] [--target pages|workers] [--cli cf|wrangler] [--wrangler-version 4.34.0] [--pages-wrangler-major 4]
 ```
 
@@ -245,6 +245,7 @@ node "<技能目录>/scripts/check-build.mjs" --dir "<输出目录>" --mode "<st
 | `static` | 预渲染的多页站；**HashRouter SPA 也用这个** | 404 | 适用 |
 | `ssg` | Hugo / Jekyll / Astro 等生成的静态站 | 404 | 适用 |
 | `spa` | BrowserRouter / history 路由的客户端 SPA | 200 + app shell | 适用，不要求 `404.html` |
+| `api` | 纯接口 | 只验证指定接口 | 跳过静态检查 |
 | `ssr` | 服务端渲染 / 全栈 | 通常 404；200 要确认不是 catch-all | **不适用**，脚本只报 `skip` |
 
 `detect-project.mjs` 会从源码识别 HashRouter / BrowserRouter / `createWebHashHistory` / `createWebHistory`：HashRouter 建议 `static`，history 路由建议 `spa`；**没有任何路由证据时 `suggestedMode=unknown`，要求人工确认，不默认推荐 spa**。`--spa` 是 `--mode spa` 的旧写法，仍然可用。默认是 `static`，所以 history 路由 SPA 项目**必须显式传 `--mode spa`**，否则会被当成“缺 404.html”的多页站。SSR 没有可上传的静态产物目录，不要为了凑检查去建一个空目录。
@@ -259,7 +260,7 @@ node "<技能目录>/scripts/check-build.mjs" --dir "<输出目录>" --mode "<st
 | `workers` | **Wrangler >= 4.34.0**（完整版本比较），不需要 Pages 环境变量 | 官方 Workers Limits：「To use the increased file count limits in Wrangler, you must use version 4.34.0 or higher」 |
 | 不传 / 无法确认 | **不放宽**，仍按 20,000 | 不知道该套用哪套条件 |
 
-证据可来自 `--wrangler-version` / `--pages-wrangler-major`、CI 环境变量或项目 `package.json`；非法版本（`4.x`、预发布标签）和只给主版本 `4` 都**不能**证明 Workers 的 >= 4.34.0。证据不足自动退回 20,000 并给 `warn`，结果里写明生效上限、目标与原因。**cf 例外**：`--cli cf --target workers` 直接按 100,000 判（cf 路径没有 Wrangler 版本门槛）；`--cli cf --target pages` 判冲突并退回 20,000（cf 不能部署旧版 Pages）。控制台里的账号套餐与 Pages 项目设置本地看不到，仍需人工确认。详见 `references/platform-selection.md`。
+证据可来自 `--wrangler-version` / `--pages-wrangler-major`、CI 环境变量或项目 `package.json`；非法版本（`4.x`、预发布标签）和只给主版本 `4` 都**不能**证明 Workers 的 >= 4.34.0。证据不足自动退回 20,000 并给 `warn`，结果里写明生效上限、目标与原因。**cf 例外**：`--cli cf --target workers` 直接按 100,000 判（cf 路径没有 Wrangler 版本门槛）；`--cli cf --target pages` 在 Free 和 Paid 均以用法错误退出 2。控制台里的账号套餐与 Pages 项目设置本地看不到，仍需人工确认。详见 `references/platform-selection.md`。
 
 部署前修掉阻断项（输出目录不存在、文件数超过**当前生效上限**、单文件 > 25 MiB）。`static`/`ssg` 下缺顶层 `404.html` 是警告但影响很大：Cloudflare 官方说明没有顶层 `404.html` 时按 SPA 处理、未知路径返回 `/`（官方未写状态码，实际回退通常 200）；HashRouter 应补 404.html 并用 static 验收，BrowserRouter/history 路由才改用带显式 fallback 的 spa。构建失败按第 0 步的止损线处理，不要原样重试。
 
@@ -281,8 +282,6 @@ cf deploy --prebuilt        # 或 cf deploy "<输出目录>"（纯静态直传�
 cf deploy 2>&1 | node "<技能目录>/scripts/parse-deploy-output.mjs"
 ```
 
-规则：
-
 - 已有脚本/workflow 能正常部署时，复用它。
 - **部署命令按项目现有配置分流**：有 `cloudflare.config.ts` 用 `cf`；只有 `wrangler.*` 用 `wrangler`；一个项目只用一套，不要混跑。**`cf pages deploy` 不可用**（1.0 报 `Legacy Pages is not supported`），Pages 目标必须用 wrangler。
 - **不要在没有 cf 配置的 Wrangler 项目里跑 `cf dev/build/deploy`**：cf 会自动改写 `package.json`、`tsconfig`、框架配置并生成新配置文件，CI 下不询问。迁移要先 `cf migrate --dry-run`。
@@ -298,7 +297,7 @@ cf deploy 2>&1 | node "<技能目录>/scripts/parse-deploy-output.mjs"
 node "<技能目录>/scripts/verify-deployment.mjs" --url "<部署地址>" --mode "<static|spa|ssg|ssr>" --dist "<构建输出目录>" --json
 ```
 
-静态/SSG/SPA 应尽量加 `--dist "<输出目录>"` 做**产物同一性**检查：脚本比较首页引用资源在线上与本地的 SHA-256；不一致判 `fail`，取不到/映射不到只写 `warn`。没有这项证据，不能声称线上就是本轮构建；部署地址和 commit 只是元数据。如果用户确认产物目录没有变化，可跳过重复构建/`check-build`，但仍必须跑 `verify-deployment --dist`；不要只凭时间或 commit 声称同一性。
+静态/SSG/SPA 应尽量加 `--dist "<输出目录>"` 做**产物同一性**检查：脚本比较首页引用资源在线上与本地的 SHA-256；不一致判 `fail`，只要有未取回或未映射的引用就写 `warn`，即使其余资源都一致。没有这项证据，不能声称线上就是本轮构建；部署地址和 commit 只是元数据。如果用户确认产物目录没有变化，可跳过重复构建/`check-build`，但仍必须跑 `verify-deployment --dist`；不要只凭时间或 commit 声称同一性。
 
 用户要保留备用站时加 `--backup "<github.io 地址>"`；涉及 CORS 时加 `--origin "<前端来源>"`；API 在独立子域时再加 `--cors-url "<接口地址>"`。`verify-deployment` 默认对连接类瞬时错误重试 1 次（`--retries 0..3`），HTTP 4xx/5xx、证书/DNS 解析错误和脚本自身单次超时不重试；连接超时/连接重置可重试。detail 会区分“网络连接失败（已重试 N 次）”与 HTTP 断言失败。预检涉及实际方法、请求头或 Cookie 时，显式给 `--cors-method POST`、`--cors-headers "content-type,authorization"`、`--cors-credentials`——**没提供的信息不会被推断**：脚本不会凭默认值发送 `Access-Control-Request-Method/Headers`，对应断言列进 `notChecked`，未提供实际方法/请求头的预检最多 `warn`，不能判通过；同时给 `--cors-*` 却漏 `--origin` 会直接退出码 2。`--cors-credentials` 只是声明「预期请求带凭据」：脚本不会真的发浏览器 Cookie 或身份凭据，响应里的 `ACAC: true` 也不代表请求带凭据，无凭据时 `ACAO: *` 依旧有效；显式声明带凭据时才要求 ACAO 精确匹配 Origin 且必须有 `ACAC: true`。CORS 断言按 Fetch 规范：`*` 只在**无凭据**请求里是通配符，带凭据时是字面值；`GET/HEAD/POST` 是 CORS-safelisted method，不要求出现在 `Allow-Methods` 里；`Authorization` 永远不被 `Allow-Headers: *` 覆盖（`Range` 可以被覆盖）；方法名大小写敏感（已知方法先规范化为大写）。简单请求 3xx/4xx/5xx 不判通过（脚本不跟随 CORS URL 的重定向）。SSR / 全栈额外加 `--api /api/health --expect-json '{"ok":true}'`（`--api` 可重复传）；`--expect-json` 按 **JSON 子集**比较，与字段顺序和空白无关。canonical / meta robots / X-Robots-Tag 全缺失时会多一条 `seo` warn（不改退出码），同时保留备用站时要明确 self-canonical / noindex 策略。
 
@@ -306,9 +305,10 @@ node "<技能目录>/scripts/verify-deployment.mjs" --url "<部署地址>" --mod
 
 - `static`/`ssg`：未知路径**必须** 404。返回 200 判失败（SPA 回退或 rewrite 吞掉了未知路径）。
 - `spa`：未知路径**必须** 200 + HTML，且含有 root 容器或入口脚本。返回 404 是警告（深链刷新会断；hash 路由可接受）。
+- `api` 使用 `--mode api --api /health`，替换为实际接口，省略 `--dist`。只验指定 JSON 接口与可选 CORS。
 - `ssr`：未知路径通常 404；返回 200 只给警告，须人工确认是自定义 404 还是 catch-all。额外检查首页服务端渲染的可见文本长度与单次 TTFB——**单次采样不是性能结论**。
 
-脚本检查：首页状态（只自动跟随同源重定向；主站与资源共用 `MAX_REDIRECTS=5`——最多跟随 5 次并额外请求最终地址，第 6 次重定向判超限且主站结果的 `limitHop` 记录未跟随的一跳；跨源、协议变化、非 HTTP(S) 协议、Location 缺失/含 userinfo/无法解析都不请求目标；只有最终 **200** 的首页才做内容检查，错误页的 title/canonical 不作为站点证据；`/index.html` 5xx 判失败）、模式对应的 404/回退（`spa` 回退必须有可识别的 app shell 标记，否则只 `warn`）、标题（只认真实 `<title>`）、canonical（重复标签、跨主机、路径不符、**协议不一致**；三者全一致才算指向自身；**href 缺失 / 空值 / 无法解析分别判失败**，不被解析成当前站点；属性支持引号 / 无引号 / 属性值里的 `>` / 字符引用；只统计真正的 `<link rel=canonical>`——`rel` 按 HTML 空白分隔 token 匹配，注释、RAWTEXT（script/style/xmp/iframe/noembed/noframes/noscript）、RCDATA（title/textarea）、template、SVG/MathML 外域内容、属性值与畸形标签里的伪标签都不算；相对 canonical 按 `<base href>` / 最终页面 URL 解析）、meta robots（真实元素）、同源资源（HTML 与 check-build 共用同一个 tokenizer 和资源属性规则：只取 `src` / `srcset` / `poster` / `<object data>` / `<link href>`，`srcset` 按「逗号 + 空白」拆候选，导航链接、canonical、`<base>` 不算；相对地址按 `<base href>`，没有 base 时按文档 URL（与浏览器一致，不强行补斜杠）；HEAD 失败自动用 GET 复核；3xx 只有 301/302/303/307/308 跟随同源重定向并验最终 2xx，跨主机只记录并标 `warn`；304 不进入重定向链、判失败；`finalUrl` 只表示最后真正请求过的地址，未跟随目标在 `redirectTarget` / `limitReached`；跨源 / 畸形引用只记进 `ignored`，不请求）、响应头、`/index.html` 重定向（只有同源且目标是站点根才判通过；304 / 少见 3xx / 跨源 / 其他路径只告警；5xx 判失败）、可选 CORS（预检只发送显式提供的方法/请求头，未提供的断言只进 `notChecked` 且最多 `warn`；简单请求 3xx/4xx/5xx 不判通过；只有 Authorization 不被 `Allow-Headers: *` 覆盖）、备用站独立性，以及 `--api` 接口的状态 / JSON 类型 / 期望 JSON 子集。三处 3xx 判断共用 `classifyStatus()`，结果带 `statusClass`。
+网页模式检查首页状态（只自动跟随同源重定向；主站与资源共用 `MAX_REDIRECTS=5`——最多跟随 5 次并额外请求最终地址，第 6 次重定向判超限且主站结果的 `limitHop` 记录未跟随的一跳；跨源、协议变化、非 HTTP(S) 协议、Location 缺失/含 userinfo/无法解析都不请求目标；只有最终 **200** 的首页才做内容检查，错误页的 title/canonical 不作为站点证据；`/index.html` 5xx 判失败）、模式对应的 404/回退（`spa` 回退必须有可识别的 app shell 标记，否则只 `warn`）、标题（只认真实 `<title>`）、canonical（重复标签、跨主机、路径不符、**协议不一致**；三者全一致才算指向自身；**href 缺失 / 空值 / 无法解析分别判失败**，不被解析成当前站点；属性支持引号 / 无引号 / 属性值里的 `>` / 字符引用；只统计真正的 `<link rel=canonical>`——`rel` 按 HTML 空白分隔 token 匹配，注释、RAWTEXT（script/style/xmp/iframe/noembed/noframes/noscript）、RCDATA（title/textarea）、template、SVG/MathML 外域内容、属性值与畸形标签里的伪标签都不算；相对 canonical 按 `<base href>` / 最终页面 URL 解析）、meta robots（真实元素）、同源资源（HTML 与 check-build 共用同一个 tokenizer 和资源属性规则：只取 `src` / `srcset` / `poster` / `<object data>` / `<link href>`，`srcset` 按「逗号 + 空白」拆候选，导航链接、canonical、`<base>` 不算；相对地址按 `<base href>`，没有 base 时按文档 URL（与浏览器一致，不强行补斜杠）；HEAD 失败自动用 GET 复核；3xx 只有 301/302/303/307/308 跟随同源重定向并验最终 2xx，跨主机只记录并标 `warn`；304 不进入重定向链、判失败；`finalUrl` 只表示最后真正请求过的地址，未跟随目标在 `redirectTarget` / `limitReached`；跨源 / 畸形引用只记进 `ignored`，不请求）、响应头、`/index.html` 重定向（只有同源且目标是站点根才判通过；304 / 少见 3xx / 跨源 / 其他路径只告警；5xx 判失败）、可选 CORS（预检只发送显式提供的方法/请求头，未提供的断言只进 `notChecked` 且最多 `warn`；简单请求 3xx/4xx/5xx 不判通过；只有 Authorization 不被 `Allow-Headers: *` 覆盖）、备用站独立性，以及 `--api` 接口的状态、JSON 类型和合法正文，以及可选的预期 JSON 子集。三处 3xx 判断共用 `classifyStatus()`，结果带 `statusClass`。
 
 **HTTP 验收不是全栈验收。** `--api` 只证明该接口返回了 JSON 且（给了 `--expect-json` 时）符合期望的 JSON 子集；数据库写入、登录会话、第三方回调、冷启动仍需按 `references/verification.md` 专项验证，没测就写「未验证」。CORS 预检 `notChecked` 里的项同样要写成「未验证」，不要写成「已通过」。
 
@@ -318,7 +318,7 @@ node "<技能目录>/scripts/verify-deployment.mjs" --url "<部署地址>" --mod
 
 ### 6A. 迁移检查（仅迁移场景）
 
-用 `migration-plan.mjs` 生成迁移前检查、双活五步、DNS 确认门、回滚和报告骨架：`node "<技能目录>/scripts/migration-plan.mjs" --source github-pages --target cloudflare-pages --project-type ssg --human`。目标预览未通过第 6 步验收，不切 DNS、不删源平台；DNS / 自定义域名绑定必须用户确认；只记环境变量键名；数据库迁移单独备份、staging、冻结写入、确认；源平台至少保留一周。详见 `references/cross-platform-migration.md` 和 `templates/migration-report.md`。
+可直接使用矩阵 ID 或旧别名，纯 API 使用 `--project-type api`。用 `migration-plan.mjs` 生成迁移前检查、双活五步、DNS 确认门、回滚和报告骨架：`node "<技能目录>/scripts/migration-plan.mjs" --source github-pages --target cloudflare-pages --project-type ssg --human`。目标预览未通过第 6 步验收，不切 DNS、不删源平台；DNS / 自定义域名绑定必须用户确认；只记环境变量键名；数据库迁移单独备份、staging、冻结写入、确认；源平台至少保留一周。详见 `references/cross-platform-migration.md` 和 `templates/migration-report.md`。
 
 ### 7. 写报告
 
@@ -330,7 +330,7 @@ node "<技能目录>/scripts/verify-deployment.mjs" --url "<部署地址>" --mod
 - **评估不是可行性结论。** 适配度评估只回答“哪类平台更合适”，不能替代 probe、运行时可行性判定和账号检查；`unknown` 要问，不要猜。
 - **含大陆或未明确地域时必须输出完整大陆风险提示。** 不得折叠、省略或只放在报告末尾；自定义域名只能缓解，不能保证稳定。
 - **不读取、不写入密钥值。** 只记环境变量键名；DNS、自定义域名、数据库和删除操作没有用户确认就不执行。
-- **现有部署健康时优先不迁移。** 没有具体问题、没有验收方案、没有回滚方案的迁移，首选结论应是保留现平台。
+- **现有部署健康且兼容时优先保留。** 常驻进程必须符合常驻服务池和预算要求，旧站可以单独保持在线。没有具体问题、没有验收方案、没有回滚方案的迁移，首选结论应是保留现平台。
 - **商业项目不得使用 Vercel Hobby。** Hobby 仅个人非商业；商业项目用 Pro 或允许商业用途的平台。Pages 与 Workers 是独立产品，不能把 Pages 的 SSR 理由写成 Workers。
 - **迁移先双活，前端迁了不等于后端要迁。** 目标预览未通过验收，不切 DNS、不删源平台；DNS / 域名 / 数据库 / 删除必须确认；默认只迁前端。
 - **允许得出「不建议迁移」的结论。** 运行时硬冲突时，给换依赖 / 换方案 / 换平台的代价，别闷头试。
@@ -349,7 +349,7 @@ node "<技能目录>/scripts/verify-deployment.mjs" --url "<部署地址>" --mod
 - **资源引用只认子资源属性。** `src`（只对 img/script/iframe/embed/video/audio/source/track/input）、`poster`（只对 video）、`srcset`（只对 img/source，按 WHATWG 算法拆候选）、`<object data>`、`<link href>` 才是资源；导航链接、canonical、`<base>` 不探测。`finalUrl` 不能指向从未请求过的地址；跨源目标只记录不请求。
 - **HTML 的状态有明确边界，不能靠“看起来像”判断。** HTML 命名空间的非空元素写成 `<div/>` 不会关闭（self-closing 只对 void/foreign 元素生效）；EOF 未完成开始标签按浏览器丢弃，不产生元素也不并入文本；外域结束标签回退 HTML 时会在 table/select 等 scope 边界停止，浏览器丢弃的 table-internal 标签不进入祖先栈。 script data 有 escaped/double-escaped（`<!--<script></script>-->` 内层 `</script>` 不关闭）；DOCTYPE public/system 标识符里的 `>` 按规范 abrupt 结束 DOCTYPE；SVG/MathML 用命名空间栈（foreignObject/desc/title/MathML 文本集成点、annotation-xml、breakout、HTML 祖先结束标签、template 隔离）；集成点内部的 `<link>` 才是 HTML 元素。`tests/fixtures/html5-oracle.json` 用真实 Chrome/Edge DOM facts 锁这些边界，有浏览器时可跑 `node tests/browser-diff.mjs`。
 - **同一站点模式选错会得出相反结论，缺 `404.html` 又会触发 Pages 的默认 SPA 行为**（官方：按 SPA 处理，未知路径返回 `/`；状态码官方未写，实际通常 200）。前者要求 `check-build` 和 `verify-deployment` 用同一个 `--mode` 并在报告里写明；后者对 BrowserRouter SPA 是预期，对多页站和 HashRouter 是故障，先定模式再判断，不要一刀切。
-- **部署 CLI 跟着项目配置走，不跟着版本号走。** 有 `cloudflare.config.ts` → cf；只有 `wrangler.*` → wrangler；两者并存先确认哪套生效。cf 1.0 GA 不等于「该把 Wrangler 项目切过去」：cf 不能部署旧版 Pages，切 cf 等于迁到 Workers。cf 的登录态、遥测（默认开启）、`.env` 自动读取都独立于 wrangler，判定用 `scripts/cf-auth.mjs`，不要复用 wrangler 的结论。
+- **部署 CLI 跟着项目配置走，不跟着版本号走。** 有 `cloudflare.config.ts` → cf；只有 `wrangler.*` → wrangler；两者并存时先确认哪套生效，再为 probe 和 check-env 显式传入相同的 `--cli cf` 或 `--cli wrangler`。cf 1.0 GA 不等于「该把 Wrangler 项目切过去」：cf 不能部署旧版 Pages，切 cf 等于迁到 Workers。cf 的登录态、遥测（默认开启）、`.env` 自动读取都独立于 wrangler，判定用 `scripts/cf-auth.mjs`，不要复用 wrangler 的结论。
 - **`cf deploy` 的 URL 在 stderr，stdout 是空的。** 必须用 `scripts/parse-deploy-output.mjs` 取地址，拿到后仍要走第 6 步真实 HTTP 验收。
 - **`_headers` / `_redirects` 必须在产物根目录**，不是仓库根目录。
 - **不要随手加自定义缓存**，除非文件名带内容哈希且用户接受代价。

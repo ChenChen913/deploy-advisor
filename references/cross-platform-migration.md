@@ -7,12 +7,16 @@
 
 | 参数 | 取值 | 必填 | 说明 |
 |---|---|---|---|
-| `source` | `github-pages` / `cloudflare-pages` / `cloudflare-workers` / `vercel` / `vercel-pro` / `netlify` / `render` | 是 | 当前部署平台 |
+| `source` | 任意矩阵 ID 或别名 `vercel` / `netlify` / `render` | 是 | 当前部署平台 |
 | `target` | 同上 | 是 | 目标平台；不能等于 `source` |
-| `project_type` | `static` / `ssg` / `spa` / `ssr` / `fullstack` | 是 | 决定渲染兼容性和验收模式 |
+| `project_type` | `static` / `ssg` / `spa` / `ssr` / `fullstack` / `api` | 是 | 决定渲染兼容性和验收模式 |
 
 可选：`--build-command`、`--output-dir`、`--env-keys "A,B"`、`--domain`、`--dns-provider`、`--retain-days`。  
 `--env-keys` 只接受键名，拒绝 `KEY=value`；脚本不读取、不写入任何密钥值。
+
+`source.id` 和 `target.id` 保留输入，`matrix_id` 是统一标识。旧别名分别指向 `vercel-hobby`、`netlify-free`、`render-free`。同一平台的新旧名称不能互相迁移。`steps=specific` 表示有专用导入说明，`generic` 要人工核对步骤。Railway 和 Fly.io 有矩阵信息，使用通用说明。数据库服务需单独规划。
+
+纯 API 选择 `--project-type api`。验收使用 `verify-deployment.mjs --mode api --api /health --url https://preview.example.com`，替换实际接口和地址，另测认证、数据库及业务回调。
 
 ## 2. 迁移前检查
 

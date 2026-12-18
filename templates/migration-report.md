@@ -1,11 +1,13 @@
 # 迁移报告：{{source}} → {{target}}
 
+纯 API 使用 `--mode api --api /health`，替换实际接口路径，省略 `--dist`。将首页、网页 404、SEO 和静态资源标为不适用。
+
 ## 概要
 
 | 项目 | 值 |
 |---|---|
 | 仓库 | {{repo_url}} |
-| 项目类型 | {{static / ssg / spa / ssr / fullstack}} |
+| 项目类型 | {{static / ssg / spa / ssr / fullstack / api}} |
 | 源平台 / 目标平台 | {{source}} / {{target}} |
 | 源地址 / 目标预览地址 | {{source_url}} / {{target_preview_url}} |
 | 迁移方式 | {{Git 集成 / CLI / 控制台导入}} |

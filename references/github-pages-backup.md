@@ -111,9 +111,9 @@ GitHub Pages 不能设响应头，只能把 meta 放进 `<head>`。`robots.txt` 
 
 ## 6. 会影响备用质量的 GitHub Pages 限制
 
-- 发布站点最大 1 GB。
+- 源仓库建议不超过 1 GB，发布站点最大 1 GB。详见 [GitHub Pages 官方限制](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits#usage-limits)。
 - 带宽 100 GB/月（软限制）。
-- 分支构建 10 次/小时（软限制）；Actions 构建不受此限制。
+- 分支构建 10 次/小时（软限制）。使用自定义 GitHub Actions 工作流构建并发布时不受此限制。
 - 单次部署超时 10 分钟。
 - 私有仓库用 Pages 需要 GitHub Pro / Team / Enterprise。
 - 不得用于电商、SaaS 等以商业交易为主的站点。

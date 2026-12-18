@@ -282,7 +282,11 @@ export function filterCandidates({
   }
 
   const existingPlatform = existing && existing !== "none" && existing !== "unknown" ? matrix.byId[existing] : null;
-  if (existingStatus === "healthy" && existingPlatform && supportsRender(matrix, existing, render) && usageAllows(existingPlatform, usageType)) {
+  // 健康只说明旧工作负载可用。常驻服务不能绕开能力、套餐和用途筛选。
+  const canRetain = existingPlatform && existingPlatform.type !== "database-auth"
+    && (backend !== "long-running" || longPool.includes(existing))
+    && supportsRender(matrix, existing, render) && usageAllows(existingPlatform, usageType);
+  if (existingStatus === "healthy" && canRetain) {
     if (!candidates.includes(existing)) candidates = [existing, ...candidates];
     const index = excluded.findIndex((e) => e.id === existing);
     if (index >= 0) excluded.splice(index, 1);

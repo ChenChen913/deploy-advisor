@@ -128,13 +128,13 @@ $ node "$SKILL_DIR/scripts/select-platform.mjs" --render ssr --backend serverles
 
 | 脚本 | 作用 | 关键参数 | 退出码 |
 |---|---|---|---|
-| `probe.mjs` | 检查账号、网络、权限和代码托管链路 | `--repo` | 0 ready / 1 limited / 2 blocked |
+| `probe.mjs` | 检查账号、网络、权限和代码托管链路 | `--repo`、`--cli` | 0 ready / 1 limited / 2 blocked |
 | `detect-project.mjs` | 识别框架、构建命令、输出目录和渲染模式 | 目录、`--human`、`--json` | 见 `--help` |
 | `select-platform.mjs` | 四维适配度评估和平台初选 | `--render`、`--backend`、`--audience`、`--budget`、`--usage`、`--existing`、`--human` | 0 有结论 / 1 信息不足 / 2 用法错误 |
 | `migration-plan.mjs` | 生成迁移前检查、双活步骤、DNS 门和回滚 | `--source`、`--target`、`--project-type`、`--human` | 0 已生成 / 1 blocked / 2 用法错误 |
-| `check-build.mjs` | 检查文件数、资源引用和构建产物 | `--dir`、`--mode`、`--plan`、`--target`、`--cli` | 0 无阻断 / 1 有阻断 |
+| `check-build.mjs` | 检查文件数、资源引用和构建产物 | `--dir`、`--mode`、`--plan`、`--target`、`--cli` | 0 无阻断 / 1 有阻断 / 2 用法错误 |
 | `parse-deploy-output.mjs` | 从 `cf deploy` 的输出里取部署地址和 Version ID（cf 的 URL 只写 stderr） | stdin、`--json` | 0 找到 / 1 没找到 |
-| `verify-deployment.mjs` | 用真实 HTTP 请求验收首页、路由、资源和 API | `--url`、`--mode`、`--api`、`--json` | 0 通过 / 1 有失败 / 2 用法错误 |
+| `verify-deployment.mjs` | 用真实 HTTP 请求验收首页、路由、资源和 API | `--url`、`--mode`、`--api`、`--json` | 0 无失败（可有警告） / 1 有失败 / 2 用法错误 |
 
 Cloudflare 的最终部署不自动执行。确认 `probe`、`check-env`、`check-build` 和预览验收后，再运行：
 
@@ -149,6 +149,19 @@ cf deploy 2>&1 | node "$SKILL_DIR/scripts/parse-deploy-output.mjs"
 ```
 
 Pages 和 Workers 是两个独立产品，不要共用同一套配置假设。**部署 CLI 跟着项目配置走**：有 `cloudflare.config.ts` 用 `cf`，只有 `wrangler.*` 用 `wrangler`，一个项目只用一套。`cf` 从 1.0（2026-12-08 GA）起不能部署旧版 Pages（`cf pages deploy` 直接报错），所以 Pages 目标仍用 wrangler；用 cf 就等于选 Workers。其他平台按官方 Git 集成或 CLI 人工执行。
+
+### 选型、迁移与验收如何衔接
+
+选型结果的 `selection.primary.id` 可直接传给迁移脚本。请核对 `target.steps` 和 `status`。已收录的平台可能只有通用步骤，健康旧站也可能需要另配常驻服务。
+
+```sh
+node "$SKILL_DIR/scripts/migration-plan.mjs" --source render-free --target cloudflare-workers --project-type api --human
+node "$SKILL_DIR/scripts/verify-deployment.mjs" --url https://preview.example.com --mode api --api /health --json
+```
+
+用实际地址替换示例。纯 API 模式跳过 HTML 和网页 404 检查。每个 `--api` 都需要路径及合法 JSON 响应。静态站使用 `--dist` 时，部分资源比对成功仅标 `warn`，需检查 `artifact.status` 和覆盖数。退出 0 仍可能存在未验证项。
+
+只有一套 Cloudflare 配置时按项目配置预检。两套配置并存时，确认后为 `probe.mjs` 和 `check-env.mjs` 传入相同的 `--cli cf` 或 `--cli wrangler`。`--cli cf --target pages` 在所有套餐下均退出 2。完整规则见[可靠性规格](SPEC-reliability.md)。
 
 ## 配置
 
@@ -173,7 +186,7 @@ deploy-advisor/
 ├── scripts/          # 17 个零依赖 Node ESM 脚本
 ├── references/       # 20 份资料：平台矩阵、迁移、大陆访问、域名、付费、运行时、cf 速查
 ├── templates/        # 部署 / 迁移计划与报告模板
-├── tests/            # 860 项自动化测试、结构检查、回环 TLS 夹具
+├── tests/            # 967 项自动化测试、结构检查、回环 TLS 夹具
 ├── deployment-notes/ # 真实项目部署记录
 └── facts.md          # README 事实台账
 ```
@@ -185,10 +198,12 @@ deploy-advisor/
 ## 开发
 
 ```sh
-node tests/run-tests.mjs     # 860/860 通过
+node tests/run-tests.mjs     # 967/967 通过
 node tests/check-skill.mjs   # 结构检查
 node tests/browser-diff.mjs  # 可选：真实 Chrome / Edge 差分
 ```
+
+GitHub Actions 在 push 和 PR 时检查四种 Node 版本。测试使用模拟 CLI 和回环 HTTP/TLS，本地记录位于 `tests/.work/`，详见[测试说明](tests/results.md)。
 
 平台数量和核心平台数量可以复核：
 

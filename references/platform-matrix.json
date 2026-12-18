@@ -94,9 +94,10 @@
       ],
       "free_tier_limits": {
         "public_repos": "GitHub Free 下仅公开仓库可发布；私有仓库需付费计划",
-        "published_site_size": "1 GB（软限制）",
+        "source_repository_size": "建议不超过 1 GB",
+        "published_site_size": "最大 1 GB",
         "bandwidth": "100 GB/月（软限制）",
-        "builds": "10 次/小时（软限制）",
+        "builds": "10 次/小时（软限制，使用自定义 GitHub Actions 工作流构建并发布时不适用）",
         "custom_domain": "包含"
       },
       "custom_domain": {
@@ -130,6 +131,11 @@
       "best_for": "公开仓库的文档、博客、项目主页；已有 GitHub 工作流且不需要大陆稳定访问",
       "not_for": "敏感交易、商业 SaaS 主站、需要服务端逻辑或精细重定向 / 响应头的项目",
       "limits": "只能静态；base path、重定向和响应头能力有限",
+      "limit_reviews": [{
+        "fields": ["source_repository_size", "published_site_size", "builds"],
+        "checked_at": "2026-12-18",
+        "source": "https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits#usage-limits"
+      }],
       "sources": [
         "https://docs.github.com/en/pages"
       ],
@@ -177,7 +183,7 @@
         "cpu_paid": "3000 万 CPU 毫秒/月，单次默认 30 秒",
         "worker_size": "64 MiB（未压缩）",
         "env_vars": "Free 64 / Paid 128",
-        "subrequests": "Free 50 / Paid 1000",
+        "subrequests": "每次调用 Free 50 次 / Paid 默认 10,000 次（可配置）",
         "static_assets": "静态资源请求不计费"
       },
       "custom_domain": {
@@ -210,6 +216,11 @@
       "best_for": "新 SSR / 全栈、Next.js + OpenNext、API、需要 D1 / DO / Queues / Cron 的项目、已有 Workers 配置",
       "not_for": "纯静态且想用 Pages 零配置 Git 集成的项目；现有 Pages 健康且无 Workers 需求；长驻 Docker 进程",
       "limits": "请求级运行时；Free CPU 10ms；无长驻进程；自定义域名要求 NS 在 Cloudflare",
+      "limit_reviews": [{
+        "fields": ["subrequests"],
+        "checked_at": "2026-12-18",
+        "source": "https://developers.cloudflare.com/workers/platform/limits/#subrequests"
+      }],
       "sources": [
         "https://developers.cloudflare.com/workers/",
         "https://developers.cloudflare.com/workers/platform/limits/",

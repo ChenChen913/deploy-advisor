@@ -38,14 +38,14 @@
 10. **CLI 子命令 / 退出码**：
     - `probe.mjs`：0 ready / 1 limited / 2 blocked 或用法错误。
     - `select-platform.mjs`：0 有结论 / 1 信息不足或矩阵不可用 / 2 用法错误。
-    - `check-env.mjs`：0 可部署 / 1 可构建不可部署 / 2 不可构建。
-    - `check-build.mjs`：0 无阻断 / 1 有阻断；`ssr` 模式报 `skip`；非法 `--cli` 值退出码 2。
+    - `check-env.mjs`：0 可部署 / 1 可构建不可部署 / 2 不可构建或用法错误。
+    - `check-build.mjs`：0 无阻断 / 1 有阻断；`ssr` 和 `api` 模式报 `skip`。非法 CLI 参数及 cf 与 Pages 冲突均退出 2。
     - `parse-deploy-output.mjs`：0 找到 URL / 1 没找到。
-    - `verify-deployment.mjs`：0 通过 / 1 有失败 / 2 用法错误。
+    - `verify-deployment.mjs`：0 无失败（可含警告） / 1 有失败 / 2 用法错误。
     - `migration-plan.mjs`：0 已生成计划 / 1 blocked 或矩阵不可用 / 2 用法错误。
-11. **已有文档**：`README.md`、`README.en.md`、`SKILL.md`、`UPGRADE-PLAN.md`、`SPEC-cf-cli-1.0.md`（cf 1.0 GA 适配设计）、`LICENSE`、`references/`、`templates/`、`tests/results.md`、`deployment-notes/`。
+11. **已有文档**：`README.md`、`README.en.md`、`SKILL.md`、`SPEC-reliability.md`、`UPGRADE-PLAN.md`、`SPEC-cf-cli-1.0.md`（cf 1.0 GA 适配设计）、`LICENSE`、`references/`、`templates/`、`tests/results.md`、`deployment-notes/`。
 12. **可复核数字**：
-    - 自动化测试：`node tests/run-tests.mjs` → 860/860。
+    - 自动化测试：`node tests/run-tests.mjs` → 967/967。
     - 结构自检：`node tests/check-skill.mjs` → 通过；`SKILL.md` 400 行。
     - 平台矩阵：`node -e "const m=require('./references/platform-matrix.json'); console.log(m.platforms.length)"` → 10。
     - 核心平台：同一命令过滤 `core` → 5。
@@ -71,3 +71,5 @@
 - [x] 数字附可复现命令
 - [x] B 部分已由用户确认（2026-11-20）
 - [x] 2026-12-10 复核（cf 1.0 GA 适配）：脚本 17、references 20、测试 860/860、`SKILL.md` 400 行；cf 相关事实来源为 `references/cf-cli.md` 的 V1–V12 实测记录与官方链接
+
+- [x] 2026-12-18 可靠性复核。新增 107 个断言，四个 Node 版本各通过 967 项。记录按运行分目录，CLI 和迁移测试独立成模块。限额抽查仅覆盖矩阵的 `limit_reviews` 字段，详见 [规格](SPEC-reliability.md) 与 [测试说明](tests/results.md)。

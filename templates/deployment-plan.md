@@ -1,5 +1,7 @@
 # 部署计划：{{项目名}}
 
+纯 API 使用 `--mode api --api /health`，替换实际接口路径，省略 `--dist`。将首页、网页 404、SEO 和静态资源标为不适用。
+
 > 依据第 0 步的链路探针、可行性判定和 `detect-project.mjs` 填写。控制在一屏内，不适用的字段删掉。
 
 ## 前置结论（第 0 步，先填这个）
@@ -31,7 +33,7 @@
 |---|---|
 | 仓库 | {{repo_url}} |
 | 框架 / 类型 | {{framework}} / {{静态、SPA、SSR、API 或全栈}} |
-| 站点模式 | {{static / ssg / spa / ssr}}（构建检查和验收共用；ssr 不做产物检查） |
+| 站点模式 | {{static / ssg / spa / ssr / api}}（构建检查和验收共用；ssr 和 api 跳过静态检查） |
 | 包管理器 / 运行时 | {{manager}} / Node {{version}} |
 | 构建环境 | {{本地 / Git 集成或 Workers Builds 平台构建}}（Windows + 适配器优先选平台构建） |
 | 构建命令 | `{{build_command}}` |
@@ -76,7 +78,7 @@
 {{npm run build}}
 
 # 产物检查
-node "<技能目录>/scripts/check-build.mjs" --dir "{{输出}}" --mode "{{static|ssg|spa|ssr}}" [--plan free|paid] [--target pages|workers] [--cli cf|wrangler] [--wrangler-version 4.34.0] [--pages-wrangler-major 4]
+node "<技能目录>/scripts/check-build.mjs" --dir "{{输出}}" --mode "{{static|ssg|spa|ssr|api}}" [--plan free|paid] [--target pages|workers] [--cli cf|wrangler] [--wrangler-version 4.34.0] [--pages-wrangler-major 4]
 
 # 部署（先预览）
 {{npx wrangler pages deploy ... | npx wrangler deploy | cf deploy --prebuilt | cf previews deploy --preview-name <名字>}}

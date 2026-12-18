@@ -124,7 +124,7 @@ function dimension(value, confidence, source) {
 function deriveRender(data) {
   const project = data?.project || {};
   const mode = project.suggestedMode;
-  if (["static", "ssg", "spa", "ssr"].includes(mode)) {
+  if (["static", "ssg", "spa", "ssr", "api"].includes(mode)) {
     return dimension(mode, data?.evidence?.kind?.confidence || "inferred", `detect-project: project.suggestedMode=${mode}`);
   }
   if (project.kind === "fullstack") {
@@ -206,7 +206,9 @@ function buildGuidance({ render, backend, budget }) {
           ? "轻后端优先 Cloudflare Workers / Pages Functions + D1 / KV，或 Vercel / Netlify Functions；先确认运行时兼容和额度。"
           : "未检测到必须迁移的后端；如使用 Supabase 或外部 API，只迁前端，后端不动。",
     cloudflare_path: "如选 Cloudflare，仍按 platform-selection.md 的三问在 Pages / Workers 之间选择；静态免费层默认 Pages。",
-    verification: "先部署到预览地址，再用 verify-deployment.mjs 做 HTTP 验收；SSR / 数据库 / 登录 / 第三方回调仍需专项验证，没测就写“未验证”。",
+    verification: render === "api"
+      ? "先部署到预览地址，再用 verify-deployment.mjs --mode api --api <接口路径> 核实 JSON。登录、数据库和回调需另测。"
+      : "先部署到预览地址，再用 verify-deployment.mjs 做 HTTP 验收；SSR / 数据库 / 登录 / 第三方回调仍需专项验证，没测就写“未验证”。",
   };
 }
 
@@ -274,7 +276,11 @@ function buildResult({ source, projectData, renderDim, backendDim, audienceDim, 
     warnings.push("现有部署状态未确认；在建议迁移前先确认是否健康。");
     questions.push("现有部署是否健康？");
   } else if (existingDim.status === "healthy") {
-    warnings.push("现有部署健康；默认不强制迁移，迁移必须给出明确收益和回滚方案。");
+    if (backend === "long-running" && !candidates.includes(existing)) {
+      warnings.push("旧站可以保持在线。现平台不满足本次常驻服务的候选条件，请为新增服务单独选型。");
+    } else {
+      warnings.push("现有部署健康；默认不强制迁移，迁移必须给出明确收益和回滚方案。");
+    }
   } else if (existingDim.status === "issues") {
     warnings.push("现有部署有问题；先判断是修复还是迁移，并在计划中写明原因。");
   }

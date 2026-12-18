@@ -15,6 +15,7 @@
  */
 
 import fs from "node:fs";
+import { projectConfig } from "./cli-resolve.mjs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { stripJsComments, stripHashComments, parseJsonc, tomlField, tomlHasKey, jsTopLevelValue, objectPathString, objectPathHasKey } from "./config-scan.mjs";
@@ -257,7 +258,7 @@ const gitTop = git(["rev-parse", "--show-toplevel"]);
 const gitDirty = git(["status", "--porcelain"]);
 const repoName = gitRemote ? gitRemote.replace(/\.git$/, "").split(/[/:]/).pop() : null;
 
-const wranglerFile = firstExisting(["wrangler.jsonc", "wrangler.json", "wrangler.toml"]);
+const { wranglerFile, cfFile: cfConfigFile, state: cliFileState } = projectConfig(root);
 const wranglerRaw = wranglerFile ? read(path.join(root, wranglerFile)) || "" : "";
 const wranglerIsToml = wranglerFile ? /\.toml$/i.test(wranglerFile) : false;
 // 先剥离注释：注释掉的 `# main = "x"` / `// "directory": "./legacy"` 不能生效。
@@ -302,8 +303,6 @@ const wrangler = wranglerFile ? {
 // cf（Cloudflare CLI 1.0）的项目配置：TypeScript 的 cloudflare.config.ts。
 // 只做静态文本读取，**绝不执行**该文件。函数式配置（defineConfig(({ mode }) => ...)）
 // 无法可靠静态确认字段，字段级证据只能算 unknown，不能据此断定产物目录。
-const CF_CONFIG_FILES = ["cloudflare.config.ts", "cloudflare.config.mts", "cloudflare.config.js", "cloudflare.config.mjs"];
-const cfConfigFile = firstExisting(CF_CONFIG_FILES);
 const cfConfigRaw = cfConfigFile ? read(path.join(root, cfConfigFile)) || "" : "";
 const cfConfigText = stripJsComments(cfConfigRaw);
 const cfFunctionForm = /defineConfig\s*\(\s*(?:async\s*)?(?:\(\s*[^)]*\)\s*=>|function\b)/.test(cfConfigText);
@@ -322,18 +321,9 @@ const cfConfig = cfConfigFile ? {
 } : null;
 const cfBuildOutput = exists(path.join(root, ".cloudflare", "output")) ? ".cloudflare/output" : null;
 
-// 项目该用哪个 CLI：只看配置文件的存在性（内容判定在下面 target/风险里）。
-// 官方规则：有 Wrangler 配置就继续用 Wrangler；否则用 cf。两者并存视为已迁移，
-// 但必须提示冲突——两套配置与两套凭据互不通用。
-const cliFileState = cfConfigFile && wranglerFile
-  ? "both"
-  : cfConfigFile
-    ? "cf-config"
-    : wranglerFile
-      ? "wrangler-only"
-      : "none";
+// 双配置等待显式选择。无配置时给出新项目建议，预检默认值仍兼容旧项目。
 const cli = {
-  recommended: cliFileState === "wrangler-only" ? "wrangler" : "cf",
+  recommended: cliFileState === "both" ? null : cliFileState === "wrangler-only" ? "wrangler" : "cf",
   state: cliFileState,
   migrateRequired: cliFileState === "wrangler-only",
   conflicts: cliFileState === "both"
@@ -581,6 +571,7 @@ const target = (() => {
 
 const SSG_FRAMEWORKS = new Set(["jekyll", "hugo", "mkdocs", "gatsby", "docusaurus", "vitepress", "astro", "sveltekit"]);
 const suggestedMode = (() => {
+  if (kind === "api") return "api";
   if (kind === "ssr" || kind === "fullstack") return "ssr";
   if (spaRouting === "mixed") return "unknown";
   if (spaRouting === "hash") return "static";
@@ -714,7 +705,9 @@ const result = {
     "先跑 scripts/probe.mjs：确认账号、权限、网络能通；blocked 就停下来，不要先改项目。",
     "执行任何部署命令前，再跑 scripts/check-env.mjs（它会用退出码表达可构建/可部署）。",
     "按 target.candidates 和 decideBy 里的问题确认 Pages 还是 Workers；SSR/全栈先读 references/runtime-compat.md。",
-    suggestedMode === "unknown"
+    suggestedMode === "api"
+      ? "确认健康检查路径，用 scripts/verify-deployment.mjs --mode api --api <接口路径> 验收 JSON 接口。"
+      : suggestedMode === "unknown"
       ? "路由/验收模式未确认：先人工确认是 HashRouter（static + 404.html）还是 BrowserRouter/history（spa + fallback），不要默认选 spa；确认后再跑 check-build --mode <...>。"
       : `本地构建后，用 scripts/check-build.mjs --mode ${suggestedMode} 检查输出目录。`,
     "按选定的目标读 references/deployment-workflows.md。",

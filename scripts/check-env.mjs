@@ -3,7 +3,7 @@
  * check-env.mjs — 检查本机工具链和 Cloudflare/GitHub 登录状态。
  *
  * 用法：
- *   node scripts/check-env.mjs [--json] [--build-only]
+ *   node scripts/check-env.mjs [--json] [--cli cf|wrangler] [--build-only]
  *
  * 退出码：0 可部署；1 可构建但不可部署；2 连构建条件都不满足。
  * --build-only 只按「可构建」判定，用于本就不打算部署的场景。
@@ -12,18 +12,17 @@
  */
 
 import { spawnSync } from "node:child_process";
-import path from "node:path";
-import fs from "node:fs";
 import { classifyWranglerWhoami } from "./wrangler-auth.mjs";
 import { classifyCfWhoami } from "./cf-auth.mjs";
-import { resolveCli } from "./cli-resolve.mjs";
+import { resolveCli, deploymentContext, supportsCfNode, CF_NODE_REQUIREMENT, shellCommand } from "./cli-resolve.mjs";
 
 const json = process.argv.includes("--json");
 const root = process.cwd();
+let context;
+try { context = deploymentContext(root, process.argv.slice(2)); }
+catch (error) { console.error("用法错误：" + error.message); process.exit(2); }
+const { projectCli, deployCli, conflict } = context;
 
-// Windows 下 .cmd/.bat 必须经过 shell 执行；命令路径可能含空格或 & 等 meta 字符
-// （例如 ...\My Project\node_modules\.bin\wrangler.cmd），不加引号会被 cmd 截断成两个命令。
-const shellCommand = (cmd) => (process.platform === "win32" && /[\s&|<>^()]/.test(cmd) ? `"${cmd}"` : cmd);
 
 function run(cmd, args = [], timeout = 8000) {
   const r = spawnSync(shellCommand(cmd), args, {
@@ -85,54 +84,19 @@ checks.push({
 
 checks.push(checkCommand("git", "git", "git", ["--version"], { required: true }));
 
-// 项目用哪套配置决定「缺哪个 CLI 才算问题」。没有配置时沿用 wrangler 判定（向后兼容：
-// 老项目与手工目录照旧），新项目请先跑 detect-project 确认 cli。
-const hasCfConfig = ["cloudflare.config.ts", "cloudflare.config.mts", "cloudflare.config.js", "cloudflare.config.mjs"]
-  .some((f) => fs.existsSync(path.join(root, f)));
-const hasWranglerConfig = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]
-  .some((f) => fs.existsSync(path.join(root, f)));
-const projectCli = hasCfConfig ? "cf" : hasWranglerConfig ? "wrangler" : null;
-
-// 解析规则见 cli-resolve.mjs：项目内 .bin → PATH → npx --no-install。
-// whoami 必须用实际解析到的那个可执行文件：PATH 上的不等于能用 npx --no-install 调起。
-const wr = resolveCli("wrangler", { cwd: root, run: (cmd, args) => run(cmd, args, 8000) });
-const wranglerCmd = wr.cmd;
-const wranglerPrefix = wr.prefix;
-const wLabel = wr.source === "local" ? "wrangler（项目内）" : wr.source === "npx" ? "wrangler（npx --no-install）" : "wrangler";
-let wrangler = checkCommand("wrangler", wLabel, wr.cmd, [...wr.prefix, "--version"], { required: wr.source === "local" });
-if (wrangler.status !== "pass" && !wrangler.required) {
-  wrangler = {
-    ...wrangler,
-    status: projectCli === "cf" ? "skip" : "warn",
-    detail: "未找到 wrangler；执行 npx wrangler@latest，或在项目内安装。",
-  };
+if (conflict) checks.push({ id: "cli-choice", label: "部署 CLI", status: "fail", detail: conflict, required: true });
+const selected = deployCli && resolveCli(deployCli, { cwd: root, run });
+function checkCli(name) {
+  if (name !== deployCli) return { id: name, label: name, status: "skip", detail: "未选择此 CLI", required: false };
+  return checkCommand(name, selected.label, selected.cmd, [...selected.prefix, "--version"], { required: true });
 }
-checks.push(wrangler);
-
-// cf（Cloudflare CLI 1.0）：与 wrangler 并列，缺它只在 cf 项目里算问题。
-const cfR = resolveCli("cf", { cwd: root, run: (cmd, args) => run(cmd, args, 8000) });
-const cfLabel = cfR.source === "local" ? "cf（项目内）" : cfR.source === "npx" ? "cf（npx --no-install）" : "cf";
-let cf = checkCommand("cf", cfLabel, cfR.cmd, [...cfR.prefix, "--version"], { required: false });
-const nodeText = process.versions.node;
-const nodeParts = nodeText.split(".").map(Number);
-// cf 1.0.0 的 package.json engines：^22.23.0 || ^24.22.0 || ^26.12.0（实测；不支持 Bun）。
-const cfNodeOk = (nodeParts[0] === 22 && nodeParts[1] >= 23)
-  || (nodeParts[0] === 24 && nodeParts[1] >= 22)
-  || (nodeParts[0] === 26 && nodeParts[1] >= 12);
-if (cf.status !== "pass") {
-  cf = {
-    ...cf,
-    status: projectCli === "cf" ? "fail" : "skip",
-    detail: `未找到 cf；npm i -g cf（要求 Node ^22.23 / ^24.22 / ^26.12，不支持 Bun），或 npx cf@1.0.0（会联网下载）${cfNodeOk ? "" : `；当前 Node ${nodeText} 低于 cf 要求`}`,
-  };
-} else if (!cfNodeOk) {
-  cf = {
-    ...cf,
-    status: "warn",
-    detail: `${cf.version || "cf"} 已装，但当前 Node ${nodeText} 不在 cf 支持范围（^22.23 / ^24.22 / ^26.12）；升级 Node 后再用 cf`,
-  };
+const wrangler = checkCli("wrangler");
+const cf = checkCli("cf");
+checks.push(wrangler, cf);
+if (deployCli === "cf" && !supportsCfNode()) {
+  checks.push({ id: "cf-node", label: "cf Node 版本", status: "fail", required: true,
+    detail: `当前 Node ${process.versions.node}，${CF_NODE_REQUIREMENT}` });
 }
-checks.push(cf);
 
 const gh = checkCommand("gh", "GitHub CLI", "gh", ["--version"], { required: false });
 checks.push(gh);
@@ -159,7 +123,7 @@ if (gh.status === "pass") {
 }
 
 if (wrangler.status === "pass") {
-  const who = run(wranglerCmd, [...wranglerPrefix, "whoami"], 15000);
+  const who = run(selected.cmd, [...selected.prefix, "whoami"], 15000);
   // 单一权威：退出码 0 不等于已登录，必须有可验证的登录证据。
   const auth = classifyWranglerWhoami({ ok: who.ok, stdout: who.stdout, stderr: who.stderr, error: who.error });
   const loggedIn = auth.state === "logged-in";
@@ -181,9 +145,9 @@ if (wrangler.status === "pass") {
   checks.push({
     id: "wrangler-auth",
     label: "Cloudflare 登录",
-    status: "warn",
+    status: "skip",
     version: null,
-    detail: "跳过：wrangler 不可用。",
+    detail: "未选择 wrangler 或工具不可用。",
     required: false,
   });
 }
@@ -191,7 +155,7 @@ if (wrangler.status === "pass") {
 // cf 登录态：cf 有独立凭据（不复用 Wrangler 登录）；`cf auth whoami` 未登录时退出码仍是 0，
 // 所以必须解析输出，不能只看退出码。
 if (cf.status === "pass") {
-  const who = run(cfR.cmd, [...cfR.prefix, "auth", "whoami"], 20000);
+  const who = run(selected.cmd, [...selected.prefix, "auth", "whoami"], 20000);
   const auth = classifyCfWhoami({ ok: who.ok, stdout: who.stdout, stderr: who.stderr, error: who.error });
   const loggedIn = auth.state === "logged-in";
   const detail = loggedIn
@@ -202,7 +166,7 @@ if (cf.status === "pass") {
   checks.push({
     id: "cf-auth",
     label: "Cloudflare CLI 登录（cf）",
-    status: loggedIn ? "pass" : projectCli === "cf" ? "fail" : "warn",
+    status: loggedIn ? "pass" : "fail",
     version: null,
     detail,
     authState: auth.state,
@@ -210,16 +174,16 @@ if (cf.status === "pass") {
     profile: auth.profile,
     accountIds: auth.accountIds,
     accountId: auth.accountId,
-    required: projectCli === "cf",
+    required: deployCli === "cf",
   });
 } else {
   checks.push({
     id: "cf-auth",
     label: "Cloudflare CLI 登录（cf）",
-    status: projectCli === "cf" ? "fail" : "skip",
+    status: "skip",
     version: null,
-    detail: "跳过：cf 不可用。",
-    required: projectCli === "cf",
+    detail: "未选择 cf 或工具不可用。",
+    required: deployCli === "cf",
   });
 }
 
@@ -230,7 +194,6 @@ const cfAuthPass = checks.find((c) => c.id === "cf-auth")?.status === "pass";
 const wranglerAuthPass = checks.find((c) => c.id === "wrangler-auth")?.status === "pass";
 // 部署判定按项目实际用的 CLI：cf 项目要 cf 可用 + cf 已登录；wrangler 项目要 wrangler 可用 + 已登录。
 // 没有可识别的配置时沿用 wrangler 判定（不凭「任一 CLI 已登录」就宣布可部署）。
-const deployCli = projectCli || "wrangler";
 const cliReady = deployCli === "cf"
   ? cf.status === "pass" && cfAuthPass
   : wrangler.status === "pass" && wranglerAuthPass;
@@ -242,7 +205,7 @@ const result = {
   checks,
   summary: {
     canBuild: !blocking.includes("node") && !blocking.includes("git"),
-    canDeploy: !blocking.includes("node") && !blocking.includes("git") && cliReady,
+    canDeploy: !blocking.length && cliReady,
     deployCli,
     projectCli,
     blocking,
@@ -254,12 +217,12 @@ if (json) {
   console.log(JSON.stringify(result, null, 2));
 } else {
   for (const c of checks) {
-    const mark = c.status === "pass" ? "通过" : c.status === "warn" ? "警告" : "失败";
+    const mark = c.status === "pass" ? "通过" : c.status === "warn" ? "警告" : c.status === "skip" ? "跳过" : "失败";
     console.log(`[${mark}] ${c.label}${c.version ? ` — ${c.version}` : ""}${c.detail ? `\n       ${c.detail}` : ""}`);
   }
   console.log(`\n可构建=${result.summary.canBuild} 可部署=${result.summary.canDeploy}`);
   if (blocking.length) console.log(`阻断项：${blocking.join("、")}`);
-  if (!result.summary.canDeploy && result.summary.canBuild) {
+  if (!result.summary.canDeploy && result.summary.canBuild && !blocking.length) {
     console.log(`下一步：${deployCli === "cf" ? "cf auth login" : "npx wrangler login"}，或设置 CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID；再跑一次本脚本。`);
   }
 }

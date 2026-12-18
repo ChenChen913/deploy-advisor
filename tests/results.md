@@ -1,6 +1,15 @@
 # 测试结果
 
-## 环境
+## 2026-12-18 可靠性回归
+
+本轮在 macOS arm64 上使用 Node 18.20.8、24.12.0、24.22.0、26.11.1。四种版本分别通过 **967/967**。Chrome for Testing 159.0.8154.112 与现有 115 个样例全部一致。结构检查通过。原始基线与问题复现见 [初次审查](../docs/review/README.md)，验收定义见 [可靠性规格](../SPEC-reliability.md)。
+
+- 新增 107 个断言，覆盖常驻平台筛选、部分比对、API 正文及缺参、双 CLI、版本门槛、矩阵 ID 和限额一致性。
+- 测试入口会调用 `tests/cli.mjs`、`tests/migration.mjs` 和 `tests/http-evidence.mjs`。CLI 使用本地替身，外部探针只在测试子进程中替换为固定响应。HTTP/TLS 验收仍请求本地服务器。未验证真实部署、账号权限和地区网络。
+- 新输出位于 `tests/.work/<运行标识>/last-run.txt`。推送与 PR 检查按 Node 版本上传控制台日志，保留 7 天。`tests/last-run.txt` 是 Windows Node 22.23.2 的历史记录。
+- 以下 Windows 环境和 860 项结果为早期开发记录，不能与本次运行或其他版本的日志混用。
+
+## 历史开发环境
 
 | 项目 | 值 |
 |---|---|
@@ -17,13 +26,11 @@
 ## 怎么复现
 
 ```bash
-node tests/run-tests.mjs     # 860 项，分层覆盖 core 393 / adversarial 284 / boundary 46 / combination 5 / unit 132：识别、平台矩阵、Pages/Workers 分工、商业用途、适配度评估、跨平台迁移、套餐与产物、HTML tokenizer、真实 HTTP 验收、CORS、重定向与 SSRF、canonical、3xx、CLI（wrangler / cf 双栈）、JSON、链路探针
+node tests/run-tests.mjs     # 967 项，通过数与分层统计见控制台和本次日志
 node tests/check-skill.mjs   # 结构自检，零外部依赖
 ```
 
-每次运行会在 `tests/.work/<时间戳>/` 下生成夹具，运行完不删除（该目录已 gitignore），避免与本机的安全删除钩子冲突。
-
-链路探针的测试会真的发起多次**未认证**请求到 `https://api.cloudflare.com`（每个 probe 用例一次，不涉及账号、不读 Token）；离线环境仍能跑，只是该 `network` 检查会 `fail`，后续断言不依赖它。
+每轮使用独立的 `tests/.work/` 子目录，目录名包含时间戳和进程 ID。默认测试不依赖外部 Cloudflare 网络或真实账号。
 
 外部格式校验（可选）：WorkBuddy 内置 `skill-creator` 技能里的 `quick_validate.py`。本机这份是 2,229 字节、2026-10-27 的版本，用 Python 3.13.3 执行：
 
@@ -33,7 +40,7 @@ python -X utf8 <skill-creator>/scripts/quick_validate.py <技能目录>
 
 这个脚本不在本仓库里，路径随安装位置变化；换台机器不一定有。在 Windows 默认 GBK 区域设置下必须加 `-X utf8`（脚本用 `Path.read_text()` 按本地编码读 UTF-8 的 `SKILL.md`，会报 `UnicodeDecodeError`），这不是技能本身的问题。所以仓库另带 `tests/check-skill.mjs`，覆盖 frontmatter、name/description 长度、引用路径、绝对路径残留、文件名 ASCII、空目录，**任何人都能复现**。
 
-## 结果
+## 历史结果
 
 ```text
 node tests/run-tests.mjs     860/860 通过（分层：core 393 / adversarial 284 / boundary 46 / combination 5 / unit 132）
@@ -41,8 +48,6 @@ node tests/check-skill.mjs   通过（SKILL.md 400 行，引用路径 49 个，�
 node tests/browser-diff.mjs  115/115 一致（可选开发期：本机 Chrome 157 与本机 Edge 157 分别跑过；无浏览器/Node<22 退出码 2 跳过，不一致退出码 1，180s 超时退出码 3）
 quick_validate.py            Skill is valid!（本机一次性结果；脚本在仓库外，见上文可复现性说明）
 ```
-
-完整输出由测试脚本自动写入 `tests/last-run.txt`（每次 `node tests/run-tests.mjs` 覆盖，报告不再依赖人工复制）。
 
 ## 覆盖范围
 
@@ -297,7 +302,7 @@ quick_validate.py            Skill is valid!（本机一次性结果；脚本在
 - HTML 识别只有一个权威实现 `scripts/html-scan.mjs`：直接单元测试 + 真实 HTTP 集成；注释、RAWTEXT（含 noscript）、RCDATA、plaintext、template、SVG/MathML 外域、属性值、不完整标签、结束标签游离引号里的伪标签都不会被当成元素；`srcset` 逗号 URL、字符引用（缺分号/大小写/windows-1252/NUL）、`<base href>` 都按 HTML 语义处理。300 组确定性随机组合和大量畸形片段验证不变量。
 - 相对 URL 按文档 URL 解析（无 base 时不强行补尾斜杠）：根 302→`/noslash` 与 `--url .../subpage.html` 两种真实服务器场景都证明浏览器同款解析；重定向后 canonical/资源/CORS 默认目标都基于最终页面 URL。
 - check-build 与 verify 对同一 HTML 的 `<base href>`（含跨源）、srcset、顶层大小写、symlink/junction 产物给出一致结论；测试目录里的 junction 指向 work 内技能副本，不会让备份沿链接递归。
-- `tests/last-run.txt` 由测试脚本自动生成，测试计数、分层统计、results.md/README 的最近一次结果不再靠人工同步。
+- 当前脚本按运行标识写入独立日志，保留既有基线快照。
 - **HTML5 状态机与真实浏览器一致**：script data 的 escaped/double-escaped、DOCTYPE 标识符里的 `>` abrupt 结束、SVG/MathML 命名空间栈（含 annotation-xml、集成点、breakout、HTML 祖先结束标签、template 隔离、无状态泄漏）、HTML 非空元素的自闭合语义、结束标签属性引号、EOF 不完整标签、srcset 规范边角，都有独立回归；115 个用例的期望来自 Chrome/Edge 真实 DOM facts，而不是本实现自证。**可见文本断言是本地规则（未全部纳入浏览器 fixture）**；EOF 的 `</`/`<` 文本保留、title/script raw text 也由本地断言覆盖，fixture 只存 canonical/title/script/img/base 事实。
 - **资源提取不再被非资源属性误导**：`<div src>` 等不会触发探测；srcset 的 URL/data URI/逗号后无空格/畸形 descriptor 按规范处理，不会漏候选或误探测。
 - **差分可复现**：默认套件只需 Node + fixture；有浏览器时可用可选脚本现场重跑真实 Chromium 差分，二者分离，不破坏零安装分发。
@@ -375,7 +380,7 @@ quick_validate.py            Skill is valid!（本机一次性结果；脚本在
 45. **配置与启动命令的剩余边角。** TOML 多行字符串（`"""`）与 YAML 块标量（`run: |`）里的 `main` / `directory` / `deploy-pages` 文本仍会被当配置；Nuxt 的 `nuxt generate` 没识别为静态、`routeRules` 里的 `ssr:false` 会误判整站静态；`node -r dotenv/config src/server.js` 的入口被取成 `dotenv/config`。已加多行/块标量剥离、`jsTopLevelValue()` 顶层属性读取、`extractNodeEntry()` 参数感知提取，并补夹具。
 46. **登录判定的两个小漏洞（方向仍是 fail-closed）。** 多账号 whoami 表格只返回第一个 Account ID（可能查错账号），现多个候选返回 null；`You are logged in … Warning: no account selected` 被「未登录」正则抢先判成 logged-out，现只有「无正向证据」时才采用未登录结论；`not logged in` 也不会再因为包含 `logged in` 子串被当成已登录。测试空转也一并修正：`--assets-limit 1` 让反斜杠跨源引用从未进入探测阶段（现 limit 10 并断言 checked=1），以及「无断言时 OPTIONS 恒 403」的路径补了真实用例。
 47. **独立复审又发现 8 类 HTML 边界（第二轮修复）。** (a) `<noscript>` 在脚本启用时是 RAWTEXT，伪 canonical/base 曾被计数；(b) `srcset` 盲拆逗号，`data:`/含逗号 URL 产生伪资源；(c) 同源重定向到无尾斜杠路径后资源基准被强行补 `/`（`/sub` 页面里浏览器请求 `/app.js`，脚本请求 `/sub/app.js`）；(d) 结束标签里的游离引号被当成属性值引号，吞掉后续真实标签；(e) SVG/MathML 外域里的 `<link>`/`<title>`/CDATA 被当成 HTML；(f) 字符引用边界：命名实体大小写、缺分号、C1 windows-1252、属性名以 `=` 开头、NUL 输入；(g) xmp 内容被排除但浏览器会渲染；(h) check-build 对跨源 `<base href>` 与 verify 结论相反。已逐项修复并补单测/真实 HTTP 用例；测试从 405 增到 439。
-48. **测试基础设施自身的漂移与递归风险（第二轮修复）。** `tests/last-run.txt` 一直是旧文件、靠人工复制，results/README 却称其为「最近一次结果」；测试在 `.work` 里建指向仓库根的 junction 且不清理，备份/复制会沿链接递归膨胀。现在 run-tests 每次自动以 UTF-8 覆盖 `last-run.txt`；junction 指向 `.work` 内的技能副本，不再形成仓库递归；`runVerify`/`detect`/`checkBuild` 有超时，畸形输入阈值放宽到慢机也稳定。
+48. **测试基础设施自身的漂移与递归风险（历史方案，日志位置已更新，见页首）。** `tests/last-run.txt` 一直是旧文件、靠人工复制，results/README 却称其为「最近一次结果」；测试在 `.work` 里建指向仓库根的 junction 且不清理，备份/复制会沿链接递归膨胀。现在 run-tests 每次自动以 UTF-8 覆盖 `last-run.txt`；junction 指向 `.work` 内的技能副本，不再形成仓库递归；`runVerify`/`detect`/`checkBuild` 有超时，畸形输入阈值放宽到慢机也稳定。
 49. **script data 的 double-escaped 状态未实现（第二轮专项）。** 旧实现用 `findEndTag()` 找第一个 `</script`：`<script><!--<script></script>--></script><link ...>` 会在内层 `</script>` 提前关闭，后面的 script 文本被当成真实 HTML，可能产生伪 canonical；`<!-->` / `<!--->` 也缺少「escaped dash dash 遇 `>` 回 data」的转换。现在 `scanScriptData()` 实现 data / escaped / double-escaped 状态（含 `<!-->`/`<!--->` 回 data、escaped 里的 `</script>` 关闭、double-escaped 里的 `</script>` 只回 escaped、EOF 截断）；期望值来自 Chrome 实测的 script textContent 长度/精确字符串与 HTML canonical（H1/H8 等 fixture）。
 50. **DOCTYPE 的 public/system 标识符引号内 `>`：实际浏览器语义是 abrupt 结束，不是保护。** 按 WHATWG tokenizer，引号状态遇到 `>` 会 parse error → force-quirks → 立即 emit DOCTYPE，之后文本重新按 HTML 解析；因此“引号内 `<link ...>` 的 `>`”会把标签前缀吞进 identifier，而紧随其后的 `<link>` **可能真的成为 HTML 元素**（B2/B3/B4、Chrome `--dump-dom`/CDP 实测）。旧实现 `indexOf(">")` 恰好符合该行为；一次“用引号保护 >”的重写反而偏离浏览器，现已回退并用浏览器 facts 锁住（含残余文本、伪 link 是否计数、force-quirks 记录在 case 注释中）。
 51. **SVG/MathML 用 depth 计数器无法表达嵌套（第二轮专项重写）。** 旧版 `foreignDepth` + `foreignObjectDepth` 会出现：`<div><svg></div>` 后全文档被当外域（canonical 静默漏检）；foreignObject 内再进 svg 时 link 被当 HTML；`</svg>` 不弹 foreignDepth；math/svg 交叉关闭错配；template 内未闭合 svg 泄漏；集成点判断只看 foreignObject。现改为显式命名空间栈（frame 带 name/ns/integration/kind/htmlStack），并处理：SVG foreignObject/desc/title、SVG g 内 title、MathML mi/mtext 文本集成点与 mglyph/malignmark 例外、annotation-xml encoding 分支（不做 trim，前后空格不算集成点）与 annotation-xml 上的 `<svg>`、breakout 开始标签（只弹到最近集成点/HTML 祖先）、`</p>`/`</br>` breakout、HTML 祖先结束标签、集成点内 HTML 子元素栈（含 special 元素阻止错误结束标签、嵌套 svg 时 HTML 结束标签退出）、template 隔离、CDATA（集成点元素本身仍按外域 tokenizer 识别）、外域结束标签。独立审查用 Chrome 对照确认这些输入现在与浏览器一致。

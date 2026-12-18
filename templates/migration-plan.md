@@ -1,5 +1,7 @@
 # 迁移计划：{{source}} → {{target}}
 
+纯 API 使用 `--mode api --api /health`，替换实际接口路径，省略 `--dist`。将首页、网页 404、SEO 和静态资源标为不适用。
+
 > 由 `scripts/migration-plan.mjs` 生成或人工填写。只读计划，不执行 DNS、部署或数据库操作。
 
 ## 概要
@@ -7,8 +9,8 @@
 | 项目 | 值 |
 |---|---|
 | 源平台 / 目标平台 | {{source}} / {{target}} |
-| 项目类型 | {{static / ssg / spa / ssr / fullstack}} |
-| 验收模式 | {{static / ssg / spa / ssr}} |
+| 项目类型 | {{static / ssg / spa / ssr / fullstack / api}} |
+| 验收模式 | {{static / ssg / spa / ssr / api}} |
 | 迁移方式 | {{Git 集成 / CLI / 控制台导入}} |
 | 源地址 / 目标预览地址 | {{source_url}} / {{target_preview_url}} |
 | 状态 | {{ready / needs_input / blocked}} |

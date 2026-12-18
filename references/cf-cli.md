@@ -4,16 +4,16 @@
 
 本文的“实测”指 2026-12-10 在本机对 `cf@1.0.0` 的实际执行，不是文档转述。凡标「实测」的都带命令/退出码依据；标「文档」的只来自官方页面。
 
-## 1. 先判定项目用哪个 CLI（三态）
+## 1. 先判定项目用哪个 CLI
 
 只看配置文件的存在性，不看内容：
 
 | 项目状态 | 推荐 CLI | `cf` 能做什么 | 禁止 |
 |---|---|---|---|
-| 有 `cloudflare.config.ts` | `cf` | 全部 | — |
+| 只有 `cloudflare.config.ts` | `cf` | 全部 | — |
 | 只有 `wrangler.jsonc` / `wrangler.json` / `wrangler.toml` | `wrangler` | 只做资源/账号类（`cf zones list`、`cf d1 list` 等） | `cf dev` / `cf build` / `cf deploy` / `cf previews deploy` / `cf init` |
 | 两者都没有 | `cf` | 全部（`cf init` 会写文件，需用户同意） | — |
-| 两者都有 | `cf`（视为已迁移） | 全部 | 同时维护两套配置；先确认哪套生效 |
+| 两者都有 | 暂不选择 | 先确认使用哪套配置 | 未明确选择前停止部署 |
 
 `scripts/detect-project.mjs` 输出 `cloudflare.cli`：
 
@@ -29,7 +29,7 @@
 }
 ```
 
-`recommended` 只回答「该用哪个 CLI」，不是部署决定。`state=both` 必须人工确认。
+`recommended` 只回答「该用哪个 CLI」，不是部署决定。`state=both` 时 `recommended=null`，必须人工确认。确认后在 probe 和 check-env 使用相同的 `--cli cf` 或 `--cli wrangler`。单配置时不能用相反的参数覆盖。无配置时检测建议新项目使用 cf，两个预检默认沿用 Wrangler，可显式选择 cf。非目标工具跳过登录检查，不提供账号信息。
 
 ## 2. 安装与版本
 
@@ -163,7 +163,7 @@
 | Workers Static Assets | 20,000 | 100,000 | 官方原文把门槛限定为「in Wrangler 需 >= 4.34.0」；**cf 走 Build Output，无此版本门槛** |
 | Pages | 20,000 | 100,000 | Pages 项目设置 `PAGES_WRANGLER_MAJOR_VERSION=4`（仍是必需） |
 
-`check-build.mjs --cli cf` 只认「目标 workers + 显式 `--plan paid`」；`--cli cf` 配 `--target pages` 直接判冲突（cf 不能部署旧版 Pages），不放宽。
+`check-build.mjs --cli cf` 只认「目标 workers + 显式 `--plan paid`」；`--cli cf` 配 `--target pages` 在免费、付费和跳过静态检查的模式下都判冲突，退出 2。
 
 ## 13. 遥测
 

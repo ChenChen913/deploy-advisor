@@ -4,7 +4,7 @@
  *
  * 用法：
  *   node scripts/verify-deployment.mjs --url https://site.example.com \
- *     [--mode static|spa|ssg|ssr] [--backup https://owner.github.io/repo/] \
+ *     [--mode static|spa|ssg|ssr|api] [--backup https://owner.github.io/repo/] \
  *     [--origin https://app.example.com] [--cors-url https://api.example.com/items] \
  *     [--cors-method POST] [--cors-headers "content-type,authorization"] [--cors-credentials] \
  *     [--api /api/health --expect-json '{"ok":true}'] \
@@ -13,6 +13,7 @@
  * 模式必须和 check-build.mjs 用同一个值：
  *   static / ssg  未知路径应当 404
  *   spa           未知路径应当回退到 app shell（200 + HTML）
+ *   api           只请求 --api 指定的 JSON 接口和可选 CORS 目标
  *   ssr           未知路径通常 404；额外检查服务端渲染内容、TTFB 和 --api 接口
  *
  * --expect-json 的语义：把预期值解析为 JSON，要求它「是响应 JSON 的子集」，
@@ -20,7 +21,7 @@
  * CORS 预检只对用户显式提供的 --cors-method / --cors-headers / --cors-credentials
  * 做断言；没提供的检查会列进 notChecked，绝不替用户推断实际请求方法或请求头。
  * `*` 只在无凭据请求里是通配符（Fetch 规范）；带凭据时它是字面值，
- * 且 Authorization / Range 永远不被 `*` 覆盖。GET/HEAD/POST 是 CORS-safelisted method，
+ * 且 Authorization 永远不被 `*` 覆盖。GET/HEAD/POST 是 CORS-safelisted method，
  * 不要求出现在 Allow-Methods 里；方法名按规范大小写敏感比较（已知方法先规范化为大写）。
  * 简单请求的凭据模式只由 --cors-credentials 声明：响应里带 ACAC: true 不代表
  * 请求带了凭据，不能据此判 ACAO=* 无效。脚本本身不发 Cookie / Authorization。
@@ -75,9 +76,23 @@ const retriesRaw = retriesIdx >= 0
 const timeout = Number(timeoutRaw);
 const assetsLimit = Number(assetsLimitRaw);
 const retries = parseRetries(retriesRaw);
-const MODES = ["static", "spa", "ssg", "ssr"];
+const MODES = ["static", "spa", "ssg", "ssr", "api"];
 const mode = argv.includes("--spa") ? "spa" : (getArg("--mode") || "static");
-const apiPaths = argv.reduce((acc, a, i) => (a === "--api" && argv[i + 1] && !argv[i + 1].startsWith("--") ? [...acc, argv[i + 1]] : acc), []);
+const apiPaths = [];
+for (const [i, flag] of argv.entries()) {
+  if (flag !== "--api" && flag !== "--expect-json") continue;
+  const value = argv[i + 1];
+  if (!value?.trim() || value.startsWith("--")) {
+    console.error(`用法错误：${flag} 缺少值`);
+    process.exit(2);
+  }
+  if (flag === "--api") apiPaths.push(value);
+}
+const apiOnly = mode === "api";
+if (apiOnly && (!apiPaths.length || ["--dist", "--backup", "--expect-404"].some(flag => argv.includes(flag)))) {
+  console.error("用法错误：--mode api 必须提供 --api，不能与 --dist、--backup 或 --expect-404 同用");
+  process.exit(2);
+}
 const expectJson = getArg("--expect-json");
 const corsMethod = getArg("--cors-method");
 const corsHeadersArg = getArg("--cors-headers");
@@ -159,7 +174,7 @@ function allowMethodCheck(headerValue, wanted, credentials) {
   };
 }
 
-/** Allow-Headers 判定：`*` 只在无凭据时通配，且永不覆盖 Authorization / Range。 */
+/** Allow-Headers 判定：`*` 只在无凭据时通配，且永不覆盖 Authorization。 */
 function allowHeaderCheck(headerValue, wanted, credentials) {
   const tokens = splitTokens(headerValue);
   const header = String(wanted).trim().toLowerCase();
@@ -168,12 +183,12 @@ function allowHeaderCheck(headerValue, wanted, credentials) {
   return {
     ok: false,
     reason: `Access-Control-Allow-Headers=${headerValue || "无"} 不含实际请求头 ${wanted}`
-      + (NON_WILDCARD_HEADERS.includes(header) && tokens.includes("*") ? "（Authorization/Range 是 CORS non-wildcard request-header，* 不覆盖）" : credentials && tokens.includes("*") ? "（带凭据时 * 不作通配符）" : ""),
+      + (NON_WILDCARD_HEADERS.includes(header) && tokens.includes("*") ? "（Authorization 是 CORS non-wildcard request-header，* 不覆盖）" : credentials && tokens.includes("*") ? "（带凭据时 * 不作通配符）" : ""),
   };
 }
 
 if (!base) {
-  console.error("用法：node scripts/verify-deployment.mjs --url https://site.example.com [--mode static|spa|ssg|ssr] [--dist <构建输出目录>] [--backup ...] [--origin ...] [--cors-method POST] [--cors-headers 'content-type,authorization'] [--cors-credentials] [--api /api/health --expect-json '{\"ok\":true}'] [--retries 1] [--json]");
+  console.error("用法：node scripts/verify-deployment.mjs --url https://site.example.com [--mode static|spa|ssg|ssr|api] [--dist <构建输出目录>] [--backup ...] [--origin ...] [--cors-method POST] [--cors-headers 'content-type,authorization'] [--cors-credentials] [--api /api/health --expect-json '{\"ok\":true}'] [--retries 1] [--json]");
   process.exit(2);
 }
 if (!MODES.includes(mode)) {
@@ -187,6 +202,7 @@ try {
   process.exit(2);
 }
 const corsArg = getArg("--cors-url");
+const corsPath = corsArg ?? (apiOnly ? apiPaths[0] : "");
 if (corsArg) {
   try { new URL(corsArg, base); } catch { console.error(`--cors-url 不是合法 URL：${corsArg}`); process.exit(2); }
 }
@@ -343,12 +359,13 @@ async function checkArtifactIdentity(refs) {
     if (localSha !== remoteSha || localBytes.length !== remote.length) mismatched.push(item);
   }
   const total = refs.length;
-  const status = mismatched.length ? "fail" : compared.length ? "pass" : "warn";
+  const complete = total > 0 && compared.length === total && !missingLocal.length && !unfetched.length;
+  const status = mismatched.length ? "fail" : complete ? "pass" : "warn";
   const details = mismatched.length
     ? `产物同一性失败：${mismatched.length}/${compared.length} 个已比对资源与本地 --dist 不一致；${mismatched.slice(0, 3).map((m) => `${m.local}（本地 ${m.localBytes}B/${m.localSha256.slice(0, 12)}…，线上 ${m.remoteBytes}B/${m.remoteSha256.slice(0, 12)}…）`).join("；")}`
-    : compared.length
+    : complete
       ? `产物同一性通过：${compared.length} 个首页同源资源与 --dist 的 SHA-256 一致（共 ${total} 个引用；未映射 ${missingLocal.length}、取不到 ${unfetched.length}）`
-      : `产物同一性未验证：--dist 已提供，但首页没有可比对的同源资源（未映射 ${missingLocal.length}、取不到 ${unfetched.length}）`;
+      : `产物同一性未完整验证：已比对 ${compared.length}/${total} 个首页同源资源（未映射 ${missingLocal.length}、取不到 ${unfetched.length}）`;
   add("artifact", status, details, {
     dist: distRoot, total, compared: compared.length, mismatched: mismatched.length,
     missingLocal, unfetched, matched: compared.filter((c) => !mismatched.includes(c)),
@@ -578,291 +595,295 @@ async function probeAsset(url) {
   });
 }
 
-const root = await chain(base);
+const root = apiOnly ? null : await chain(base);
 let html = "";
-// 跨源时 final 仍是最后一跳的原地址，真正的目标在 redirectTarget 里。
-const rootCrossTarget = root.redirectTarget || root.final;
-const crossedHost = Boolean(root.redirectTarget) && !sameHost(rootCrossTarget, base);
-const rootExtra = {
-  hops: root.hops, finalUrl: root.final, redirectTarget: root.redirectTarget,
-  crossedHost, httpStatus: root.status, statusClass: root.status == null ? null : classifyStatus(root.status),
-  limitHop: root.limitHop || null, attempts: root.attempts || null, errorKind: root.errorKind || null,
-  retried: Boolean(root.retried),
-};
-if (root.error) {
-  const retryNote = root.attempts > 1 ? `（已重试 ${root.attempts - 1} 次，共 ${root.attempts} 次尝试）` : "";
-  add("root", "fail", `请求失败：${root.error}${retryNote}`, { ...rootExtra, redirectOutcome: "network-error", verified: false });
-} else if (root.stopped === "cross-origin") {
-  // 关键：不请求跨源目标，也就不会拿到「别的网站返回 200」来给原站点判 pass。
-  add("root", "warn",
-    `主站跨源重定向，目标未验证：${root.stopReason}；按策略不请求目标地址，只记录 Location、状态码和重定向链`,
-    { ...rootExtra, redirectOutcome: "cross-origin-unverified", verified: false });
-} else if (root.stopped === "unsupported-protocol") {
-  add("root", "fail", `主站重定向到非 HTTP/HTTPS 协议，已拒绝且不请求目标：${root.stopReason}`,
-    { ...rootExtra, redirectOutcome: "unsupported-protocol", verified: false });
-} else if (root.stopped === "invalid-location") {
-  add("root", "fail", `主站重定向的 Location 缺失或无法解析：${root.stopReason}`,
-    { ...rootExtra, redirectOutcome: "invalid-location", verified: false });
-} else if (root.stopped === "not-modified") {
-  // 304 不是重定向：既不能说「重定向成功」，也不能说「缺少 Location」。
-  add("root", "fail", `主站返回 304 Not Modified，不是重定向，也没有可验证的首页内容：${root.stopReason}`,
-    { ...rootExtra, redirectOutcome: "not-modified", verified: false });
-} else if (root.stopped === "unexpected-3xx") {
-  // 300 / 305 等少见 3xx：不跟随、不判通过，交给人工确认。
-  add("root", "warn", `主站返回 ${root.status}（3xx 但不是需要跟随的重定向）：${root.stopReason}；按策略不跟随，也不能当作通过`,
-    { ...rootExtra, redirectOutcome: "unexpected-3xx", verified: false });
-} else if (root.stopped === "loop-or-limit") {
-  add("root", "fail", `主站重定向循环或超过跳数：${root.stopReason}；未取得最终响应`,
-    { ...rootExtra, redirectOutcome: "loop-or-limit", verified: false });
-} else {
-  const last = root.hops.at(-1);
-  const sameOriginHops = root.hops.length - 1;
-  const ok = root.status === 200;
-  add(
-    "root",
-    ok ? "pass" : "fail",
-    `GET / -> ${root.status}，${last?.ms ?? "?"}ms`
-      + (sameOriginHops > 0 ? `；同源重定向 ${sameOriginHops} 跳后${ok ? "最终验证成功" : "最终状态未通过"}` : "")
-      + (root.retried ? "；连接重试后成功" : ""),
-    {
-      ...rootExtra, redirectTarget: null, crossedHost: false, verified: ok,
-      redirectOutcome: sameOriginHops > 0
-        ? (ok ? "same-origin-verified" : "same-origin-final-failed")
-        : "no-redirect",
+if (!apiOnly) {
+  // 跨源时 final 仍是最后一跳的原地址，真正的目标在 redirectTarget 里。
+  const rootCrossTarget = root.redirectTarget || root.final;
+  const crossedHost = Boolean(root.redirectTarget) && !sameHost(rootCrossTarget, base);
+  const rootExtra = {
+    hops: root.hops, finalUrl: root.final, redirectTarget: root.redirectTarget,
+    crossedHost, httpStatus: root.status, statusClass: root.status == null ? null : classifyStatus(root.status),
+    limitHop: root.limitHop || null, attempts: root.attempts || null, errorKind: root.errorKind || null,
+    retried: Boolean(root.retried),
+  };
+  if (root.error) {
+    const retryNote = root.attempts > 1 ? `（已重试 ${root.attempts - 1} 次，共 ${root.attempts} 次尝试）` : "";
+    add("root", "fail", `请求失败：${root.error}${retryNote}`, { ...rootExtra, redirectOutcome: "network-error", verified: false });
+  } else if (root.stopped === "cross-origin") {
+    // 关键：不请求跨源目标，也就不会拿到「别的网站返回 200」来给原站点判 pass。
+    add("root", "warn",
+      `主站跨源重定向，目标未验证：${root.stopReason}；按策略不请求目标地址，只记录 Location、状态码和重定向链`,
+      { ...rootExtra, redirectOutcome: "cross-origin-unverified", verified: false });
+  } else if (root.stopped === "unsupported-protocol") {
+    add("root", "fail", `主站重定向到非 HTTP/HTTPS 协议，已拒绝且不请求目标：${root.stopReason}`,
+      { ...rootExtra, redirectOutcome: "unsupported-protocol", verified: false });
+  } else if (root.stopped === "invalid-location") {
+    add("root", "fail", `主站重定向的 Location 缺失或无法解析：${root.stopReason}`,
+      { ...rootExtra, redirectOutcome: "invalid-location", verified: false });
+  } else if (root.stopped === "not-modified") {
+    // 304 不是重定向：既不能说「重定向成功」，也不能说「缺少 Location」。
+    add("root", "fail", `主站返回 304 Not Modified，不是重定向，也没有可验证的首页内容：${root.stopReason}`,
+      { ...rootExtra, redirectOutcome: "not-modified", verified: false });
+  } else if (root.stopped === "unexpected-3xx") {
+    // 300 / 305 等少见 3xx：不跟随、不判通过，交给人工确认。
+    add("root", "warn", `主站返回 ${root.status}（3xx 但不是需要跟随的重定向）：${root.stopReason}；按策略不跟随，也不能当作通过`,
+      { ...rootExtra, redirectOutcome: "unexpected-3xx", verified: false });
+  } else if (root.stopped === "loop-or-limit") {
+    add("root", "fail", `主站重定向循环或超过跳数：${root.stopReason}；未取得最终响应`,
+      { ...rootExtra, redirectOutcome: "loop-or-limit", verified: false });
+  } else {
+    const last = root.hops.at(-1);
+    const sameOriginHops = root.hops.length - 1;
+    const ok = root.status === 200;
+    add(
+      "root",
+      ok ? "pass" : "fail",
+      `GET / -> ${root.status}，${last?.ms ?? "?"}ms`
+        + (sameOriginHops > 0 ? `；同源重定向 ${sameOriginHops} 跳后${ok ? "最终验证成功" : "最终状态未通过"}` : "")
+        + (root.retried ? "；连接重试后成功" : ""),
+      {
+        ...rootExtra, redirectTarget: null, crossedHost: false, verified: ok,
+        redirectOutcome: sameOriginHops > 0
+          ? (ok ? "same-origin-verified" : "same-origin-final-failed")
+          : "no-redirect",
+      }
+    );
+    // 只有最终 200 的首页才做内容检查；4xx/5xx 错误页的 title/canonical/资源
+    // 不能当作站点证据（响应头检查同样只在 200 时进行）。
+    if (ok) {
+      const ct = root.res?.headers?.get("content-type") || "";
+      add("content-type", /text\/html/i.test(ct) ? "pass" : "warn", ct || "缺少 content-type");
+      try { html = await root.res.text(); } catch { html = ""; }
     }
-  );
-  // 只有最终 200 的首页才做内容检查；4xx/5xx 错误页的 title/canonical/资源
-  // 不能当作站点证据（响应头检查同样只在 200 时进行）。
-  if (ok) {
-    const ct = root.res?.headers?.get("content-type") || "";
-    add("content-type", /text\/html/i.test(ct) ? "pass" : "warn", ct || "缺少 content-type");
-    try { html = await root.res.text(); } catch { html = ""; }
   }
 }
 
 // 根路径可能经过同源重定向：后续 404 / API / CORS / `/index.html` / 资源都基于
 // 最终站点根，页面内相对地址也基于最终页面 URL，而不是最初的 --url。
-const pageUrl = root.status === 200 ? (root.final || base) : base;
+const pageUrl = root?.status === 200 ? (root.final || base) : base;
 siteBase = siteRootOf(pageUrl);
 
-// ---------------------------------------------------------------- 404 / SPA 回退
-const missingUrl = resolve(notFoundPath);
-const missing = await req(missingUrl, { method: "GET", headers: { "user-agent": UA } });
+if (!apiOnly) {
+  // ---------------------------------------------------------------- 404 / SPA 回退
+  const missingUrl = resolve(notFoundPath);
+  const missing = await req(missingUrl, { method: "GET", headers: { "user-agent": UA } });
 
-if (!missing.res) {
-  const retryNote = missing.attempts > 1 ? `（已重试 ${missing.attempts - 1} 次）` : "";
-  add("404", "warn", `无法检查 404：${missing.error}${retryNote}`, { mode, attempts: missing.attempts, errorKind: missing.errorKind });
-} else {
-  const status = missing.res.status;
-  const ct = missing.res.headers.get("content-type") || "";
-  const isHtml = /text\/html/i.test(ct);
-
-  if (mode === "spa") {
-    if (status === 200 && isHtml) {
-      const body = await missing.res.text().catch(() => "");
-      // 从首页真实元素提取 app shell 证据：root/app/__next 容器或 module 入口脚本。
-      const home = html ? parseHtml(html) : { elements: [] };
-      const homeIds = home.elements
-        .map((el) => getAttribute(el, "id"))
-        .filter((attr) => attr.present)
-        .map((attr) => String(attr.value).trim().toLowerCase());
-      const shellIds = ["root", "app", "__next"].filter((id) => homeIds.includes(id));
-      const moduleEntry = home.elements
-        .map((el) => ({ el, type: getAttribute(el, "type"), src: getAttribute(el, "src") }))
-        .find(({ el, type, src }) => el.name === "script" && src.present
-          && String(type.value || "").trim().toLowerCase() === "module");
-      const entry = moduleEntry ? String(moduleEntry.src.value).trim() : null;
-      const bodyShell = /\bid\s*=\s*["']?(?:root|app|__next)\b/i.test(body);
-      const bodyEntry = Boolean(entry) && body.includes(entry);
-      const shellOk = bodyShell || bodyEntry;
-      const homeTokens = shellIds.length + (entry ? 1 : 0);
-      add(
-        "spa-fallback",
-        shellOk ? "pass" : "warn",
-        shellOk
-          ? `GET ${notFoundPath} -> 200，返回的 HTML 含有 app shell 标记`
-          : homeTokens === 0
-            ? `GET ${notFoundPath} -> 200，但首页没有可识别的 app shell 标记（root/app/__next 容器或 module 入口脚本），不能确认回退正确；确认没有把 404 页当 200 返回`
-            : `GET ${notFoundPath} -> 200，但返回内容没有匹配首页的 app shell 标记（${[...shellIds, entry].filter(Boolean).slice(0, 3).join("、")}）；确认没有把 404 页当 200 返回`,
-        { httpStatus: status, mode, homeTokens, entryFound: bodyEntry, idFound: bodyShell }
-      );
-    } else if (status === 404) {
-      add("spa-fallback", "warn", `GET ${notFoundPath} -> 404：纯客户端路由刷新会断；若使用 hash 路由可接受`, { httpStatus: status, mode });
-    } else if (classifyStatus(status) === "redirect") {
-      add("spa-fallback", "warn", `GET ${notFoundPath} -> ${status}${missing.res.headers.get("location") ? ` -> ${missing.res.headers.get("location")}` : ""}；重定向式回退会让深链丢失原路径`, { httpStatus: status, mode });
-    } else {
-      add("spa-fallback", "fail", `GET ${notFoundPath} -> ${status}；SPA 期望 200 + HTML`, { httpStatus: status, mode });
-    }
-  } else if (mode === "ssr") {
-    // SSR 框架通常对未知路由返回 404；返回 200 可能是 catch-all 或自定义 404，先提示不判死。
-    if (status === 404) {
-      add("404", "pass", `GET ${notFoundPath} -> 404（ssr 模式）`, { httpStatus: status, mode });
-    } else if (status >= 200 && status < 300) {
-      add("404", "warn", `GET ${notFoundPath} -> ${status}；SSR 返回 200，确认这是自定义 404 而不是把所有未知路径都渲染成首页`, { httpStatus: status, mode });
-    } else {
-      add("404", "warn", `GET ${notFoundPath} -> ${status}；ssr 模式通常期望 404`, { httpStatus: status, mode });
-    }
-  } else if (status === 404) {
-    add("404", "pass", `GET ${notFoundPath} -> 404（${mode} 模式）`, { httpStatus: status, mode });
-  } else if (status === 200) {
-    const body = await missing.res.text().catch(() => "");
-    const looksLikeRoot = html.length > 0 && body.length > 0 && (body === html || (body.includes("<title") && body.length > html.length * 0.5));
-    add(
-      "404",
-      "fail",
-      `GET ${notFoundPath} -> 200；${mode} 模式期望 404${looksLikeRoot ? "。返回内容与首页接近：SPA 回退把未知路径吞掉了" : "。可能是 rewrite 或自定义 404 用了 200"}`,
-      { httpStatus: status, mode, looksLikeRoot }
-    );
+  if (!missing.res) {
+    const retryNote = missing.attempts > 1 ? `（已重试 ${missing.attempts - 1} 次）` : "";
+    add("404", "warn", `无法检查 404：${missing.error}${retryNote}`, { mode, attempts: missing.attempts, errorKind: missing.errorKind });
   } else {
-    add("404", "fail", `GET ${notFoundPath} -> ${status}；${mode} 模式期望 404`, { httpStatus: status, mode });
-  }
-}
+    const status = missing.res.status;
+    const ct = missing.res.headers.get("content-type") || "";
+    const isHtml = /text\/html/i.test(ct);
 
-// ---------------------------------------------------------------- HTML 内容
-if (html) {
-  // 用同一个 HTML tokenizer 提取真实元素和文本：注释、RAWTEXT（script/style/
-  // xmp/iframe/noembed/noframes）与 template 内容里的伪标签都不会被当成真实元素。
-  const parsed = parseHtml(html);
-  // 相对 URL 的解析基准：有 <base href> 按 HTML 语义用它，否则就是最终页面 URL
-  // （不再无条件补 "/"——`/sub` 页面里的 `app.js` 在浏览器里解析为 `/app.js`）。
-  const documentBase = effectiveBaseUrl(parsed.elements, pageUrl);
-
-  const titleEl = parsed.elements.find((el) => el.name === "title");
-  const title = titleEl?.content?.trim().replace(/\s+/g, " ").slice(0, 120) || null;
-  add("title", title ? "pass" : "warn", title || "没有 <title>");
-
-  // 只统计 DOM 中真实存在、且 rel token 含 canonical 的 <link> 元素。
-  const canonElements = parsed.elements.filter((el) => el.name === "link" && relTokens(el).includes("canonical"));
-  const canonTags = canonElements.map((el) => el.raw);
-  if (canonTags.length === 0) {
-    add("canonical", "skip", "没有 canonical 标签");
-  } else if (canonTags.length > 1) {
-    add("canonical", "fail", `发现 ${canonTags.length} 个 canonical 标签；浏览器和爬虫只认第一个，通常意味着模板重复输出`, { count: canonTags.length, tags: canonTags.slice(0, 3) });
-  } else {
-    const canonEl = canonElements[0];
-    const tag = canonTags[0];
-    const snippet = tag.length > 160 ? `${tag.slice(0, 157)}…` : tag;
-    const attr = getAttribute(canonEl, "href");
-    if (!attr.present) {
-      // 缺 href 不是「空 URL」，更不能拿 base 顶替：它是无效的 canonical 声明。
-      add("canonical", "fail", `canonical 标签缺少 href 属性：${snippet}；没有 href 不算指向自身，也没有可解析目标`,
-        { href: null, hrefState: "missing", tag: snippet });
-    } else if (!attr.value.trim()) {
-      add("canonical", "fail", `canonical href 为空字符串：${snippet}；空值不会被解析成当前站点，也不算指向自身`,
-        { href: attr.value, hrefState: "empty", tag: snippet });
-    } else {
-      const href = attr.value;
-      let parsed = null;
-      try { parsed = new URL(href, documentBase); } catch { parsed = null; }
-      const norm = (p) => (p.replace(/\/index\.html$/i, "/").replace(/\/+$/, "") || "/");
-      if (!parsed) {
-        // 明确报告无法解析，绝不回退到 base 再判 self-canonical。
-        add("canonical", "fail", `canonical href 无法解析：${href}；不回退到当前站点，也不判指向自身`,
-          { href, hrefState: "invalid", tag: snippet });
-      } else {
-        const baseUrl = new URL(pageUrl);
-        // 指向自身必须协议、主机、规范化路径三者都一致；只比 host + pathname 会把
-        // https 站点上的 http canonical 误判成 self-canonical。
-        const protocolOk = parsed.protocol === baseUrl.protocol;
-        const hostOk = parsed.host === baseUrl.host;
-        const pathOk = norm(parsed.pathname) === norm(baseUrl.pathname);
-        const self = protocolOk && hostOk && pathOk;
-        const protoNote = protocolOk ? "" : `协议不一致（canonical 为 ${parsed.protocol}，当前站点为 ${baseUrl.protocol}）；`;
+    if (mode === "spa") {
+      if (status === 200 && isHtml) {
+        const body = await missing.res.text().catch(() => "");
+        // 从首页真实元素提取 app shell 证据：root/app/__next 容器或 module 入口脚本。
+        const home = html ? parseHtml(html) : { elements: [] };
+        const homeIds = home.elements
+          .map((el) => getAttribute(el, "id"))
+          .filter((attr) => attr.present)
+          .map((attr) => String(attr.value).trim().toLowerCase());
+        const shellIds = ["root", "app", "__next"].filter((id) => homeIds.includes(id));
+        const moduleEntry = home.elements
+          .map((el) => ({ el, type: getAttribute(el, "type"), src: getAttribute(el, "src") }))
+          .find(({ el, type, src }) => el.name === "script" && src.present
+            && String(type.value || "").trim().toLowerCase() === "module");
+        const entry = moduleEntry ? String(moduleEntry.src.value).trim() : null;
+        const bodyShell = /\bid\s*=\s*["']?(?:root|app|__next)\b/i.test(body);
+        const bodyEntry = Boolean(entry) && body.includes(entry);
+        const shellOk = bodyShell || bodyEntry;
+        const homeTokens = shellIds.length + (entry ? 1 : 0);
         add(
-          "canonical",
-          self ? "pass" : "warn",
-          self
-            ? `canonical 指向自身（${parsed.pathname}）`
-            : !hostOk
-              ? protoNote + `canonical 指向其他主机：${parsed.origin}${parsed.pathname}；如果这是备用站且策略是「canonical 指主站」属预期，否则权重被指向外部`
-              : !pathOk
-                ? protoNote + `canonical 指向另一个路径：${parsed.pathname}；确认这是有意为之（分页/聚合页）`
-                : `${protoNote}canonical 协议与当前站点不一致：${parsed.href}；主机和路径相同但协议不同，不算指向自身（当前站点 ${baseUrl.href}）`,
-          { href, hrefState: "valid", sameProtocol: protocolOk, sameHost: hostOk, samePath: pathOk }
+          "spa-fallback",
+          shellOk ? "pass" : "warn",
+          shellOk
+            ? `GET ${notFoundPath} -> 200，返回的 HTML 含有 app shell 标记`
+            : homeTokens === 0
+              ? `GET ${notFoundPath} -> 200，但首页没有可识别的 app shell 标记（root/app/__next 容器或 module 入口脚本），不能确认回退正确；确认没有把 404 页当 200 返回`
+              : `GET ${notFoundPath} -> 200，但返回内容没有匹配首页的 app shell 标记（${[...shellIds, entry].filter(Boolean).slice(0, 3).join("、")}）；确认没有把 404 页当 200 返回`,
+          { httpStatus: status, mode, homeTokens, entryFound: bodyEntry, idFound: bodyShell }
         );
+      } else if (status === 404) {
+        add("spa-fallback", "warn", `GET ${notFoundPath} -> 404：纯客户端路由刷新会断；若使用 hash 路由可接受`, { httpStatus: status, mode });
+      } else if (classifyStatus(status) === "redirect") {
+        add("spa-fallback", "warn", `GET ${notFoundPath} -> ${status}${missing.res.headers.get("location") ? ` -> ${missing.res.headers.get("location")}` : ""}；重定向式回退会让深链丢失原路径`, { httpStatus: status, mode });
+      } else {
+        add("spa-fallback", "fail", `GET ${notFoundPath} -> ${status}；SPA 期望 200 + HTML`, { httpStatus: status, mode });
+      }
+    } else if (mode === "ssr") {
+      // SSR 框架通常对未知路由返回 404；返回 200 可能是 catch-all 或自定义 404，先提示不判死。
+      if (status === 404) {
+        add("404", "pass", `GET ${notFoundPath} -> 404（ssr 模式）`, { httpStatus: status, mode });
+      } else if (status >= 200 && status < 300) {
+        add("404", "warn", `GET ${notFoundPath} -> ${status}；SSR 返回 200，确认这是自定义 404 而不是把所有未知路径都渲染成首页`, { httpStatus: status, mode });
+      } else {
+        add("404", "warn", `GET ${notFoundPath} -> ${status}；ssr 模式通常期望 404`, { httpStatus: status, mode });
+      }
+    } else if (status === 404) {
+      add("404", "pass", `GET ${notFoundPath} -> 404（${mode} 模式）`, { httpStatus: status, mode });
+    } else if (status === 200) {
+      const body = await missing.res.text().catch(() => "");
+      const looksLikeRoot = html.length > 0 && body.length > 0 && (body === html || (body.includes("<title") && body.length > html.length * 0.5));
+      add(
+        "404",
+        "fail",
+        `GET ${notFoundPath} -> 200；${mode} 模式期望 404${looksLikeRoot ? "。返回内容与首页接近：SPA 回退把未知路径吞掉了" : "。可能是 rewrite 或自定义 404 用了 200"}`,
+        { httpStatus: status, mode, looksLikeRoot }
+      );
+    } else {
+      add("404", "fail", `GET ${notFoundPath} -> ${status}；${mode} 模式期望 404`, { httpStatus: status, mode });
+    }
+  }
+
+  // ---------------------------------------------------------------- HTML 内容
+  if (html) {
+    // 用同一个 HTML tokenizer 提取真实元素和文本：注释、RAWTEXT（script/style/
+    // xmp/iframe/noembed/noframes）与 template 内容里的伪标签都不会被当成真实元素。
+    const parsed = parseHtml(html);
+    // 相对 URL 的解析基准：有 <base href> 按 HTML 语义用它，否则就是最终页面 URL
+    // （不再无条件补 "/"——`/sub` 页面里的 `app.js` 在浏览器里解析为 `/app.js`）。
+    const documentBase = effectiveBaseUrl(parsed.elements, pageUrl);
+
+    const titleEl = parsed.elements.find((el) => el.name === "title");
+    const title = titleEl?.content?.trim().replace(/\s+/g, " ").slice(0, 120) || null;
+    add("title", title ? "pass" : "warn", title || "没有 <title>");
+
+    // 只统计 DOM 中真实存在、且 rel token 含 canonical 的 <link> 元素。
+    const canonElements = parsed.elements.filter((el) => el.name === "link" && relTokens(el).includes("canonical"));
+    const canonTags = canonElements.map((el) => el.raw);
+    if (canonTags.length === 0) {
+      add("canonical", "skip", "没有 canonical 标签");
+    } else if (canonTags.length > 1) {
+      add("canonical", "fail", `发现 ${canonTags.length} 个 canonical 标签；浏览器和爬虫只认第一个，通常意味着模板重复输出`, { count: canonTags.length, tags: canonTags.slice(0, 3) });
+    } else {
+      const canonEl = canonElements[0];
+      const tag = canonTags[0];
+      const snippet = tag.length > 160 ? `${tag.slice(0, 157)}…` : tag;
+      const attr = getAttribute(canonEl, "href");
+      if (!attr.present) {
+        // 缺 href 不是「空 URL」，更不能拿 base 顶替：它是无效的 canonical 声明。
+        add("canonical", "fail", `canonical 标签缺少 href 属性：${snippet}；没有 href 不算指向自身，也没有可解析目标`,
+          { href: null, hrefState: "missing", tag: snippet });
+      } else if (!attr.value.trim()) {
+        add("canonical", "fail", `canonical href 为空字符串：${snippet}；空值不会被解析成当前站点，也不算指向自身`,
+          { href: attr.value, hrefState: "empty", tag: snippet });
+      } else {
+        const href = attr.value;
+        let parsed = null;
+        try { parsed = new URL(href, documentBase); } catch { parsed = null; }
+        const norm = (p) => (p.replace(/\/index\.html$/i, "/").replace(/\/+$/, "") || "/");
+        if (!parsed) {
+          // 明确报告无法解析，绝不回退到 base 再判 self-canonical。
+          add("canonical", "fail", `canonical href 无法解析：${href}；不回退到当前站点，也不判指向自身`,
+            { href, hrefState: "invalid", tag: snippet });
+        } else {
+          const baseUrl = new URL(pageUrl);
+          // 指向自身必须协议、主机、规范化路径三者都一致；只比 host + pathname 会把
+          // https 站点上的 http canonical 误判成 self-canonical。
+          const protocolOk = parsed.protocol === baseUrl.protocol;
+          const hostOk = parsed.host === baseUrl.host;
+          const pathOk = norm(parsed.pathname) === norm(baseUrl.pathname);
+          const self = protocolOk && hostOk && pathOk;
+          const protoNote = protocolOk ? "" : `协议不一致（canonical 为 ${parsed.protocol}，当前站点为 ${baseUrl.protocol}）；`;
+          add(
+            "canonical",
+            self ? "pass" : "warn",
+            self
+              ? `canonical 指向自身（${parsed.pathname}）`
+              : !hostOk
+                ? protoNote + `canonical 指向其他主机：${parsed.origin}${parsed.pathname}；如果这是备用站且策略是「canonical 指主站」属预期，否则权重被指向外部`
+                : !pathOk
+                  ? protoNote + `canonical 指向另一个路径：${parsed.pathname}；确认这是有意为之（分页/聚合页）`
+                  : `${protoNote}canonical 协议与当前站点不一致：${parsed.href}；主机和路径相同但协议不同，不算指向自身（当前站点 ${baseUrl.href}）`,
+            { href, hrefState: "valid", sameProtocol: protocolOk, sameHost: hostOk, samePath: pathOk }
+          );
+        }
       }
     }
-  }
 
-  // meta[name=robots] 也要来自真实元素：注释 / RAWTEXT 里的假 meta 不算。
-  const robotsEl = parsed.elements.find((el) => {
-    if (el.name !== "meta") return false;
-    const nameAttr = getAttribute(el, "name");
-    return nameAttr.present && String(nameAttr.value).trim().toLowerCase() === "robots";
-  });
-  const robots = robotsEl ? robotsEl.raw : null;
-  add("meta-robots", robots ? "pass" : "skip", robots ? robots.slice(0, 160) : "没有 meta robots");
-
-  // SSR 的关键差异：HTML 里应当已经有服务端渲染的内容，而不是空壳 + 客户端补。
-  if (mode === "ssr") {
-    // 可见文本来自 tokenizer：注释、script/style 等 RAWTEXT 内容已剔除。
-    const text = parsed.text.replace(/\s+/g, " ").trim();
-    add(
-      "ssr-html",
-      text.length >= 200 ? "pass" : "warn",
-      `服务端输出的可见文本 ${text.length} 字符${text.length < 200 ? "；可能只是空壳，真实内容主要靠客户端渲染" : ""}`,
-      { textLength: text.length }
-    );
-    // 用最终响应测 TTFB；同源重定向时第一跳只是 3xx，不代表首页耗时。
-    const ms = root.hops.at(-1)?.ms;
-    if (typeof ms === "number") {
-      add("ttfb", ms < 2000 ? "pass" : "warn", `首页 TTFB ${ms}ms（单次采样，可能含冷启动；不是性能结论）`, { ms });
-    }
-  }
-
-  // ---------------------------------------------------------------- 同源资源
-  // 与浏览器语义一致：相对地址按文档 URL（或 <base href>）解析，而不是强制站点根。
-  const assetBase = documentBase;
-  const { unique: allUnique, ignored } = collectAssetRefs(parsed.elements, assetBase, new URL(pageUrl).origin);
-  const unique = allUnique.slice(0, assetsLimit);
-  const broken = [];
-  const warnings = [];
-  const probed = [];
-  for (const ref of unique) {
-    const a = await probeAsset(ref.abs);
-    // 报告保留原始地址、完整重定向链和最终状态，便于事后核对。
-    probed.push({
-      url: ref.url, method: a.method, status: a.finalStatus, fallback: a.fallback,
-      redirected: a.redirected, finalUrl: a.finalUrl, finalStatus: a.finalStatus,
-      crossHost: a.crossHost, redirectTarget: a.redirectTarget, limitReached: a.limitReached,
-      chain: a.chainHops, level: a.level, reason: a.reason,
+    // meta[name=robots] 也要来自真实元素：注释 / RAWTEXT 里的假 meta 不算。
+    const robotsEl = parsed.elements.find((el) => {
+      if (el.name !== "meta") return false;
+      const nameAttr = getAttribute(el, "name");
+      return nameAttr.present && String(nameAttr.value).trim().toLowerCase() === "robots";
     });
-    // probed / broken / warnings / redirects 用同一组字段，跨源重定向不会在汇总里丢掉。
-    const entry = {
-      url: ref.url, reason: a.reason, finalUrl: a.finalUrl, finalStatus: a.finalStatus,
-      redirected: a.redirected, crossHost: a.crossHost, level: a.level,
-      redirectTarget: a.redirectTarget, limitReached: a.limitReached, chain: a.chainHops,
-    };
-    if (a.level === "fail") broken.push({ ...entry, status: a.finalStatus ?? a.reason, method: a.method });
-    else if (a.level === "warn") warnings.push(entry);
+    const robots = robotsEl ? robotsEl.raw : null;
+    add("meta-robots", robots ? "pass" : "skip", robots ? robots.slice(0, 160) : "没有 meta robots");
+
+    // SSR 的关键差异：HTML 里应当已经有服务端渲染的内容，而不是空壳 + 客户端补。
+    if (mode === "ssr") {
+      // 可见文本来自 tokenizer：注释、script/style 等 RAWTEXT 内容已剔除。
+      const text = parsed.text.replace(/\s+/g, " ").trim();
+      add(
+        "ssr-html",
+        text.length >= 200 ? "pass" : "warn",
+        `服务端输出的可见文本 ${text.length} 字符${text.length < 200 ? "；可能只是空壳，真实内容主要靠客户端渲染" : ""}`,
+        { textLength: text.length }
+      );
+      // 用最终响应测 TTFB；同源重定向时第一跳只是 3xx，不代表首页耗时。
+      const ms = root.hops.at(-1)?.ms;
+      if (typeof ms === "number") {
+        add("ttfb", ms < 2000 ? "pass" : "warn", `首页 TTFB ${ms}ms（单次采样，可能含冷启动；不是性能结论）`, { ms });
+      }
+    }
+
+    // ---------------------------------------------------------------- 同源资源
+    // 与浏览器语义一致：相对地址按文档 URL（或 <base href>）解析，而不是强制站点根。
+    const assetBase = documentBase;
+    const { unique: allUnique, ignored } = collectAssetRefs(parsed.elements, assetBase, new URL(pageUrl).origin);
+    const unique = allUnique.slice(0, assetsLimit);
+    const broken = [];
+    const warnings = [];
+    const probed = [];
+    for (const ref of unique) {
+      const a = await probeAsset(ref.abs);
+      // 报告保留原始地址、完整重定向链和最终状态，便于事后核对。
+      probed.push({
+        url: ref.url, method: a.method, status: a.finalStatus, fallback: a.fallback,
+        redirected: a.redirected, finalUrl: a.finalUrl, finalStatus: a.finalStatus,
+        crossHost: a.crossHost, redirectTarget: a.redirectTarget, limitReached: a.limitReached,
+        chain: a.chainHops, level: a.level, reason: a.reason,
+      });
+      // probed / broken / warnings / redirects 用同一组字段，跨源重定向不会在汇总里丢掉。
+      const entry = {
+        url: ref.url, reason: a.reason, finalUrl: a.finalUrl, finalStatus: a.finalStatus,
+        redirected: a.redirected, crossHost: a.crossHost, level: a.level,
+        redirectTarget: a.redirectTarget, limitReached: a.limitReached, chain: a.chainHops,
+      };
+      if (a.level === "fail") broken.push({ ...entry, status: a.finalStatus ?? a.reason, method: a.method });
+      else if (a.level === "warn") warnings.push(entry);
+    }
+    const fallbackCount = probed.filter((p) => p.fallback).length;
+    const redirects = probed.filter((p) => p.redirected).map((p) => ({
+      url: p.url, finalUrl: p.finalUrl, finalStatus: p.finalStatus,
+      crossHost: p.crossHost, level: p.level, reason: p.reason,
+      redirectTarget: p.redirectTarget, limitReached: p.limitReached, chain: p.chain,
+    }));
+    const suffix = allUnique.length > unique.length ? `（只检查前 ${unique.length} 个，共 ${allUnique.length} 个；不是全站爬取）` : `（共 ${allUnique.length} 个，覆盖首页引用）`;
+    const headNote = fallbackCount ? `；其中 ${fallbackCount} 个 HEAD 不可用，改用 GET` : "";
+    const ignoredNote = ignored.length ? `；另有 ${ignored.length} 个跨源/畸形引用按策略未请求` : "";
+    const crossRedirects = redirects.filter((r) => r.crossHost).length;
+    const redirectNote = redirects.length
+      ? `；${redirects.length} 个发生重定向${crossRedirects ? `（其中 ${crossRedirects} 个跨主机／跨源，目标未验证）` : ""}；见 chain / finalUrl / finalStatus`
+      : "";
+    add(
+      "assets",
+      broken.length ? "fail" : warnings.length ? "warn" : "pass",
+      broken.length
+        ? `${broken.length}/${unique.length} 个资源失败${suffix}：${broken.slice(0, 5).map((b) => `${b.url}（${b.reason}）`).join("、")}${redirectNote}${ignoredNote}`
+        : warnings.length
+          ? `${warnings.length}/${unique.length} 个资源需人工确认${suffix}：${warnings.slice(0, 5).map((w) => `${w.url}（${w.reason}）`).join("、")}${redirectNote}${ignoredNote}`
+          : `${unique.length} 个同源资源正常${suffix}${headNote}${redirectNote}${ignoredNote}`,
+      { broken, warnings, redirects, ignored, checked: unique.length, total: allUnique.length, limited: allUnique.length > unique.length, probed }
+    );
+    if (distRoot) await checkArtifactIdentity(allUnique);
+  } else {
+    add("html", "warn", "没有拿到首页 HTML；跳过标题、canonical、资源检查");
+    if (distRoot) add("artifact", "warn", "没有首页 HTML，无法进行产物同一性比对", { dist: distRoot, total: 0, compared: 0, mismatched: 0, missingLocal: [], unfetched: [], matched: [] });
   }
-  const fallbackCount = probed.filter((p) => p.fallback).length;
-  const redirects = probed.filter((p) => p.redirected).map((p) => ({
-    url: p.url, finalUrl: p.finalUrl, finalStatus: p.finalStatus,
-    crossHost: p.crossHost, level: p.level, reason: p.reason,
-    redirectTarget: p.redirectTarget, limitReached: p.limitReached, chain: p.chain,
-  }));
-  const suffix = allUnique.length > unique.length ? `（只检查前 ${unique.length} 个，共 ${allUnique.length} 个；不是全站爬取）` : `（共 ${allUnique.length} 个，覆盖首页引用）`;
-  const headNote = fallbackCount ? `；其中 ${fallbackCount} 个 HEAD 不可用，改用 GET` : "";
-  const ignoredNote = ignored.length ? `；另有 ${ignored.length} 个跨源/畸形引用按策略未请求` : "";
-  const crossRedirects = redirects.filter((r) => r.crossHost).length;
-  const redirectNote = redirects.length
-    ? `；${redirects.length} 个发生重定向${crossRedirects ? `（其中 ${crossRedirects} 个跨主机／跨源，目标未验证）` : ""}；见 chain / finalUrl / finalStatus`
-    : "";
-  add(
-    "assets",
-    broken.length ? "fail" : warnings.length ? "warn" : "pass",
-    broken.length
-      ? `${broken.length}/${unique.length} 个资源失败${suffix}：${broken.slice(0, 5).map((b) => `${b.url}（${b.reason}）`).join("、")}${redirectNote}${ignoredNote}`
-      : warnings.length
-        ? `${warnings.length}/${unique.length} 个资源需人工确认${suffix}：${warnings.slice(0, 5).map((w) => `${w.url}（${w.reason}）`).join("、")}${redirectNote}${ignoredNote}`
-        : `${unique.length} 个同源资源正常${suffix}${headNote}${redirectNote}${ignoredNote}`,
-    { broken, warnings, redirects, ignored, checked: unique.length, total: allUnique.length, limited: allUnique.length > unique.length, probed }
-  );
-  if (distRoot) await checkArtifactIdentity(allUnique);
-} else {
-  add("html", "warn", "没有拿到首页 HTML；跳过标题、canonical、资源检查");
-  if (distRoot) add("artifact", "warn", "没有首页 HTML，无法进行产物同一性比对", { dist: distRoot });
 }
 
 // ---------------------------------------------------------------- API（可选）
@@ -879,10 +900,8 @@ if (apiPaths.length) {
     }
     const status = r.res.status;
     const ct = r.res.headers.get("content-type") || "";
-    const isJson = /application\/(?:[\w.+-]*\+)?json/i.test(ct);
-    let body = "";
-    try { body = await r.res.text(); } catch { body = ""; }
-
+    const mediaType = ct.split(";", 1)[0].trim();
+    const isJson = /^application\/(?:[\w.+-]+\+)?json$/i.test(mediaType);
     const reasons = [];
     if (!(status >= 200 && status < 300)) reasons.push(`状态码 ${status} 不是 2xx`);
     if (!isJson) reasons.push(`Content-Type 不是 JSON（${ct || "无"}）`);
@@ -890,22 +909,25 @@ if (apiPaths.length) {
     let comparison = null;
     let expectedFound = expected ? false : null;
     let expectedJsonError = null;
-    if (expected) {
-      if (!expected.ok) {
-        expectedJsonError = expected.error;
-        reasons.push(expected.error);
-      } else if (isJson) {
-        let actual = null;
-        let bodyError = null;
-        try { actual = JSON.parse(body); } catch (e) { bodyError = e.message; }
-        if (bodyError) {
-          reasons.push(`响应体不是合法 JSON：${bodyError}`);
-        } else {
-          comparison = compareJson(expected.value, actual);
-          expectedFound = comparison.match;
-          if (!comparison.match) reasons.push(`期望 JSON 不匹配：${comparison.reason}`);
-        }
+    if (expected && !expected.ok) {
+      expectedJsonError = expected.error;
+      reasons.push(expected.error);
+    }
+    if (isJson) {
+      // 即使没有业务断言，也必须验证正文。避免把响应内容拼入解析错误。
+      let actual;
+      try {
+        actual = JSON.parse(await r.res.text());
+      } catch {
+        reasons.push("响应体不是合法 JSON（读取失败、空正文或格式错误）");
       }
+      if (actual !== undefined && expected?.ok) {
+        comparison = compareJson(expected.value, actual);
+        expectedFound = comparison.match;
+        if (!comparison.match) reasons.push(`期望 JSON 不匹配：${comparison.reason}`);
+      }
+    } else {
+      await r.res.body?.cancel().catch(() => {});
     }
     add(
       "api",
@@ -923,7 +945,7 @@ if (apiPaths.length) {
 
 // ---------------------------------------------------------------- 响应头
 // 只有拿到最终 2xx 的首页响应时才检查响应头：3xx/304 的响应头不能代表页面。
-const headers = root.status === 200 ? root.res?.headers : null;
+const headers = root?.status === 200 ? root.res?.headers : null;
 if (headers) {
   const server = headers.get("server");
   add("server", server ? "pass" : "skip", server || "没有 Server 头");
@@ -935,7 +957,7 @@ if (headers) {
 }
 
 // /index.html 是否收敛到 /
-{
+if (!apiOnly) {
   const target = resolve("index.html");
   const r = await probe(target);
   if (r.res) {
@@ -995,9 +1017,9 @@ if (headers) {
 
 // ---------------------------------------------------------------- CORS（可选）
 if (origin) {
-  // 默认查首页；API 在别的子域时用 --cors-url 指到真正的接口。
+  // 纯 API 默认查首个接口，网页模式默认查首页；API 在别的子域时用 --cors-url 指到真正的接口。
   // 默认目标必须基于最终站点根（resolve("")），否则根 301→/en/ 后会去测旧路径。
-  const corsUrl = resolve(getArg("--cors-url", ""));
+  const corsUrl = resolve(corsPath);
   const r = await req(corsUrl, { method: "GET", headers: { "user-agent": UA, origin } });
   if (!r.res) {
     const retryNote = r.attempts > 1 ? `（已重试 ${r.attempts - 1} 次）` : "";
@@ -1188,7 +1210,7 @@ const summary = {
 };
 const result = {
   schemaVersion: 2, url: base, mode, backup, origin,
-  corsUrl: origin ? resolve(getArg("--cors-url", "")) : null,
+  corsUrl: origin ? resolve(corsPath) : null,
   corsOptions: origin ? { method: corsMethod, headers: corsHeadersArg, credentials: corsCredentials } : null,
   api: apiPaths.length ? apiPaths : null,
   dist: distRoot,

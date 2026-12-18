@@ -3,7 +3,7 @@
  * probe.mjs — 链路探针：在碰项目之前，先确认「账号 → 权限 → 网络 → 部署」能不能通。
  *
  * 用法：
- *   node scripts/probe.mjs [--json] [--deploy] [--repo <目录>] [--timeout 15000]
+ *   node scripts/probe.mjs [--json] [--cli cf|wrangler] [--deploy] [--repo <目录>] [--timeout 15000]
  *
  * 默认只读：查网络、wrangler / cf、各自登录态、账号、Token 读权限。
  * --repo 指定要部署的 git 仓库目录（不传且当前目录是仓库时自动使用），
@@ -22,7 +22,7 @@ import { spawnSync } from "node:child_process";
 import { parseDeployUrl, verifyDeployedUrl, evaluateDeployProbe } from "./deploy-verdict.mjs";
 import { classifyWranglerWhoami } from "./wrangler-auth.mjs";
 import { classifyCfWhoami } from "./cf-auth.mjs";
-import { resolveCli } from "./cli-resolve.mjs";
+import { resolveCli, deploymentContext, supportsCfNode, CF_NODE_REQUIREMENT, shellCommand } from "./cli-resolve.mjs";
 import { isTransientNetworkError, RETRY_BACKOFF_MS } from "./net-retry.mjs";
 
 const argv = process.argv.slice(2);
@@ -70,10 +70,6 @@ const apiBase = "https://api.cloudflare.com/client/v4";
 
 const checks = [];
 const add = (id, status, detail, extra = {}) => checks.push({ ...extra, id, status, detail });
-
-// Windows 下 .cmd/.bat 必须经过 shell 执行；命令路径可能含空格或 & 等 meta 字符
-// （例如 ...\My Project\node_modules\.bin\wrangler.cmd），不加引号会被 cmd 截断成两个命令。
-const shellCommand = (cmd) => (process.platform === "win32" && /[\s&|<>^()]/.test(cmd) ? `"${cmd}"` : cmd);
 
 function run(cmd, args, opts = {}) {
   const r = spawnSync(shellCommand(cmd), args, {
@@ -143,22 +139,14 @@ async function fetchWithTransientRetry(url, opts = {}, maxRetries = 1) {
   return last;
 }
 
-
-
-// 项目该用哪个 CLI：只看配置文件存在性（与 detect-project 的 cli 字段同一套规则）。
-// 它只决定「缺哪个 CLI 才算 blocked」，不决定部署方式。
-const PROJECT_ROOT = process.cwd();
-const hasCfConfig = ["cloudflare.config.ts", "cloudflare.config.mts", "cloudflare.config.js", "cloudflare.config.mjs"]
-  .some((f) => fs.existsSync(path.join(PROJECT_ROOT, f)));
-const hasWranglerConfig = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]
-  .some((f) => fs.existsSync(path.join(PROJECT_ROOT, f)));
-const projectCli = hasCfConfig ? "cf" : hasWranglerConfig ? "wrangler" : null;
-
-// wrangler / cf 可能装在本项目、PATH 或只能走 npx；解析规则在 cli-resolve.mjs。
-const wr = resolveCli("wrangler", { cwd: PROJECT_ROOT, run: (cmd, args) => run(cmd, args, { timeout: 10000 }) });
-const call = (args, opts = {}) => run(wr.cmd, [...wr.prefix, ...args], opts);
-const cfCli = resolveCli("cf", { cwd: PROJECT_ROOT, run: (cmd, args) => run(cmd, args, { timeout: 10000 }) });
-const cfCall = (args, opts = {}) => run(cfCli.cmd, [...cfCli.prefix, ...args], opts);
+const PROJECT_ROOT = repoArg || process.cwd();
+let context;
+try { context = deploymentContext(PROJECT_ROOT, process.argv.slice(2)); }
+catch (error) { console.error("用法错误：" + error.message); process.exit(2); }
+const { projectCli, deployCli, conflict } = context;
+if (conflict) add("cli-choice", "fail", conflict);
+const selected = deployCli && resolveCli(deployCli, { cwd: PROJECT_ROOT, run });
+const call = (args, opts = {}) => run(selected.cmd, [...selected.prefix, ...args], { cwd: PROJECT_ROOT, ...opts });
 const today = new Date().toISOString().slice(0, 10);
 
 // 1. 网络：能不能到 Cloudflare API（瞬时连接错误重试 1 次）。
@@ -210,28 +198,22 @@ let networkOk = false;
   }
 }
 
-// 2. CLI 可用性。缺哪个算 blocked 取决于项目用哪套配置：cf 项目缺 wrangler 不算问题，反之亦然。
+// 非目标工具既不执行，也不参与账号或权限推断。
 let wranglerOk = false;
-{
-  const r = call(["--version"], { timeout: 15000 });
-  wranglerOk = r.ok;
-  const missing = `找不到 wrangler：${String(r.error || r.err || r.status).split(/\r?\n/)[0].slice(0, 160)}`;
-  if (wranglerOk) add("wrangler", "pass", `${wr.label}：${r.out.split(/\r?\n/)[0]}`);
-  else if (projectCli === "cf") add("wrangler", "skip", `${missing}；这是 cf 项目（有 cloudflare.config.ts），wrangler 不是必需`);
-  else add("wrangler", "fail", missing);
-}
-
-// 2b. cf（Cloudflare CLI 1.0）。cf 与 wrangler 的凭据、构建产物都互相独立。
 let cfOk = false;
-{
-  const r = cfCall(["--version"], { timeout: 15000 });
-  cfOk = r.ok && !r.error;
-  const detail = cfOk
-    ? `${cfCli.label}：${String(r.out || r.err).split(/\r?\n/)[0]}`
-    : `找不到 cf：${String(r.error || r.err || r.status).split(/\r?\n/)[0].slice(0, 160)}；cf 需要 Node ^22.23 / ^24.22 / ^26.12（不支持 Bun），安装 npm i -g cf（或 npx cf@1.0.0，会联网下载）`;
-  if (cfOk) add("cf", "pass", detail);
-  else if (projectCli === "cf") add("cf", "fail", detail);
-  else add("cf", "skip", `${detail}；当前项目不是 cf 项目，cf 不是必需`);
+for (const name of ["wrangler", "cf"]) {
+  if (name !== deployCli) {
+    add(name, "skip", "未选择此 CLI");
+    continue;
+  }
+  const r = call(["--version"], { timeout: 15000 });
+  if (name === "cf") cfOk = r.ok;
+  else wranglerOk = r.ok;
+  const info = String(r.error || r.out || r.err || r.status).split(/\r?\n/)[0].slice(0, 160);
+  add(name, r.ok ? "pass" : "fail", r.ok ? `${selected.label}：${info}` : `找不到 ${name}：${info}`);
+}
+if (deployCli === "cf" && !supportsCfNode()) {
+  add("cf-node", "fail", `当前 Node ${process.versions.node}，${CF_NODE_REQUIREMENT}`);
 }
 
 // 3. 登录态与账号。
@@ -244,8 +226,8 @@ let account = null;
 let email = null;
 let authSource = null;
 let whoamiAccountId = null;
-if (!wranglerOk && projectCli === "cf") {
-  add("auth", "skip", "wrangler 不可用；这是 cf 项目（cloudflare.config.ts），登录态看 cf-auth");
+if (!wranglerOk) {
+  add("auth", "skip", "未选择 wrangler 或工具不可用");
 } else {
   const r = call(["whoami"], { timeout: 20000 });
   // 与 check-env 共用同一套判定：退出码 0 但输出为空 / loggedIn:false / 不可识别的
@@ -275,18 +257,16 @@ if (!wranglerOk && projectCli === "cf") {
 // 3b. cf 登录态。cf 有独立凭据（不复用 Wrangler 登录）；
 // `cf auth whoami` 未登录时退出码仍是 0，必须解析输出里的 authenticated。
 let cfAuthOk = false;
-let cfAuthState = null;
 let cfAccountId = null;
 {
   if (!cfOk) {
-    add("cf-auth", projectCli === "cf" ? "fail" : "skip", "跳过：cf 不可用");
+    add("cf-auth", "skip", "未选择 cf 或工具不可用");
   } else {
-    const r = cfCall(["auth", "whoami"], { timeout: 20000 });
+    const r = call(["auth", "whoami"], { timeout: 20000 });
     const who = classifyCfWhoami({ ok: r.ok, stdout: r.out, stderr: r.err, error: r.error });
-    cfAuthState = who.state;
     cfAuthOk = who.state === "logged-in";
     cfAccountId = who.accountId || null;
-    const status = cfAuthOk ? "pass" : who.state === "unknown" ? "warn" : projectCli === "cf" ? "fail" : "warn";
+    const status = cfAuthOk ? "pass" : who.state === "unknown" ? "warn" : "fail";
     add("cf-auth", status, `${who.reason}。cf 的凭据与 wrangler 独立：cf auth login / CLOUDFLARE_API_TOKEN`, {
       authState: who.state,
       authSource: who.authSource,
@@ -328,7 +308,9 @@ if ((authOk || cfAuthOk) && accountId) {
 // 6. 可选：真实部署探针。判定逻辑在 deploy-verdict.mjs，可单独测试。
 // cf 项目不走这条：cf 的部署探针需要真实 Worker（或临时账号，会代表你接受 ToS），
 // 不适合由技能自动执行；cf 侧用 `cf deploy --dry-run` 做免凭据预检，再靠 previews 验收。
-if (doDeploy && projectCli === "cf") {
+if (doDeploy && conflict) {
+  add("deploy", "skip", conflict, { verified: false });
+} else if (doDeploy && deployCli === "cf") {
   add("deploy", "skip", "这是 cf 项目：不自动执行 cf 部署探针。先用 cf deploy --dry-run 做免凭据预检（没有 cloudflare.config.ts 时它会走自动配置，必须人工确认），再部署到 previews 并用 URL 做真实 HTTP 验收", { verified: false });
 } else if (doDeploy) {
   if (!authOk || !wranglerOk) {
@@ -357,11 +339,11 @@ const blocked = checks.some((c) => c.status === "fail");
 const limited = !blocked && checks.some((c) => c.status === "warn");
 const status = blocked ? "blocked" : limited ? "limited" : "ready";
 const deployCheck = checks.find((c) => c.id === "deploy") || null;
-const loginStep = projectCli === "cf"
+const loginStep = deployCli === "cf"
   ? "cf auth login（或设置 CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID）；cf 不复用 wrangler 的登录态"
   : "npx wrangler login（或设置 CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID）";
 const nextSteps = blocked
-  ? [loginStep, "没有账号时可用 npx wrangler deploy --temporary 或 cf deploy --temporary-account 验证网络，但它用的是临时账号，不能验证你的账号、权限或套餐，且会过期"]
+  ? checks.filter(c => c.status === "fail").map(c => c.id === "auth" || c.id === "cf-auth" ? loginStep : c.detail)
   : limited
     ? ["补齐上面 warn 的项；部署前再跑一次本探针"]
     : ["可以开始识别项目并部署到预览地址"];
@@ -371,6 +353,7 @@ if (deployCheck && deployCheck.verified === false && deployCheck.status !== "ski
 const result = {
   schemaVersion: 1,
   status,
+  projectCli, deployCli,
   deployProbe: doDeploy,
   checkedAt: new Date().toISOString(),
   checks,

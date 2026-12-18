@@ -50,7 +50,7 @@ node "<技能目录>/scripts/probe.mjs"          # 默认只读
 现行数值以 2026-11 官方 Limits / Pricing 页为准，别沿用旧文档：
 
 - Worker 脚本大小：**64 MiB（未压缩）**（2026-11 官方 Limits 页）。旧资料里的 3 MB / 10 MB 已过时；以现行页面为准。
-- Workers Paid 的子请求上限是 **10,000**，不是 1,000。
+- Workers 每次调用的子请求数为 Free 50 次、Paid 默认 **10,000** 次。付费套餐可调整，详见 [Cloudflare 子请求限制](https://developers.cloudflare.com/workers/platform/limits/#subrequests)。
 - CPU 时间、请求数、并发、D1/R2 免费额度会调整，**查官方现行页面，不要写死在计划里**。
 
 | 方案 | 套餐要求 | 成本档 | 备注 |

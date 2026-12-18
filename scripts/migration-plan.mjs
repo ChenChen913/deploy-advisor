@@ -8,7 +8,7 @@
  *     [--domain <域名>] [--dns-provider <提供商>] [--retain-days 7]
  *     [--human] [--report]
  *
- * 平台：github-pages / cloudflare-pages / vercel / netlify / render。
+ * 平台：矩阵 ID 或兼容别名 vercel / netlify / render。
  * 默认输出 JSON；--human 输出迁移计划；--report 只输出报告骨架。
  * 只读、不上传、不写项目文件、不访问网络、不执行 DNS / 部署 / 数据库操作。
  *
@@ -22,26 +22,19 @@ import { loadMatrix, MatrixError } from "./platform-matrix.mjs";
 
 const SCHEMA_VERSION = 1;
 
-const PROJECT_TYPES = ["static", "ssg", "spa", "ssr", "fullstack"];
-const PLATFORM_ALIASES = {
-  "github-pages": "github-pages",
-  "cloudflare-pages": "cloudflare-pages",
-  "cloudflare-workers": "cloudflare-workers",
-  vercel: "vercel-hobby",
-  "vercel-pro": "vercel-pro",
-  netlify: "netlify-free",
-  render: "render-free",
-};
-const MIGRATION_PLATFORMS = Object.keys(PLATFORM_ALIASES);
+const PROJECT_TYPES = ["static", "ssg", "spa", "ssr", "fullstack", "api"];
+const PLATFORM_ALIASES = { vercel: "vercel-hobby", netlify: "netlify-free", render: "render-free" };
+const matrixIdOf = id => Object.hasOwn(PLATFORM_ALIASES, id) ? PLATFORM_ALIASES[id] : id;
+const API_CHECK = "用实际预览地址和端点替换示例，执行 node scripts/verify-deployment.mjs --mode api --api /health --url https://preview.example.com；核对 HTTPS、状态码、JSON、认证与回调，数据库读写另测";
 
 const IMPORT_ACTIONS = {
   "github-pages": "推送到部署分支，或走 GitHub Actions 发布",
   "cloudflare-pages": "Cloudflare Dashboard → Workers & Pages → Create application → Pages → Import an existing Git repository；填写构建命令和输出目录；或使用 wrangler pages deploy",
   "cloudflare-workers": "使用 wrangler 部署 Worker，或 Workers Builds 导入仓库；确认静态资源、SSR 入口和绑定，不要把 Workers 配置当成 Pages",
-  vercel: "在 Vercel 导入同一仓库，或使用 vercel CLI；先确认框架预设和输出目录",
+  "vercel-hobby": "在 Vercel 导入同一仓库，或使用 vercel CLI；先确认框架预设和输出目录",
   "vercel-pro": "在 Vercel 导入同一仓库，确认项目已升级到 Pro；商业用途不要回到 Hobby",
-  netlify: "在 Netlify 导入同一仓库，或使用 netlify deploy；构建配置写在 netlify.toml",
-  render: "在 Render 导入同一仓库或使用 Blueprint；静态站选 Static Site，常驻服务选 Web Service",
+  "netlify-free": "在 Netlify 导入同一仓库，或使用 netlify deploy；构建配置写在 netlify.toml",
+  "render-free": "在 Render 导入同一仓库或使用 Blueprint；静态站选 Static Site，常驻服务选 Web Service",
 };
 
 const MODE_BY_PROJECT_TYPE = {
@@ -50,6 +43,7 @@ const MODE_BY_PROJECT_TYPE = {
   spa: "spa",
   ssr: "ssr",
   fullstack: "ssr",
+  api: "api",
 };
 
 class UsageError extends Error {}
@@ -133,30 +127,22 @@ function parseRetainDays(raw) {
 }
 
 function platformOf(matrix, id) {
-  const matrixId = PLATFORM_ALIASES[id];
-  const platform = matrixId ? matrix?.byId?.[matrixId] : null;
-  if (!platform) {
-    return {
-      id,
-      matrix_id: matrixId || null,
-      name: id,
-      known: false,
-      type: null,
-      platform: null,
-    };
-  }
+  const matrix_id = matrixIdOf(id);
+  const platform = matrix?.byId && Object.hasOwn(matrix.byId, matrix_id) ? matrix.byId[matrix_id] : null;
   return {
-    id,
-    matrix_id: matrixId,
-    name: platform.name,
-    known: true,
-    type: platform.type,
-    platform,
+    id, matrix_id, name: platform?.name || id, known: Boolean(platform),
+    type: platform?.type || null, platform,
+    steps: Object.hasOwn(IMPORT_ACTIONS, matrix_id) ? "specific" : "generic",
   };
+}
+
+function describePlatform({ id, matrix_id, name, known, type, steps }) {
+  return { id, matrix_id, name, known, type, steps };
 }
 
 function supportStatus(target, mode) {
   if (!target.known || !target.platform) return "unknown";
+  if (target.type === "database-auth") return "unsupported";
   return target.platform.render_support.includes(mode) ? "supported" : "unsupported";
 }
 
@@ -172,7 +158,8 @@ function precheckItems({ source, target, projectType, mode, buildCommand, output
       status: buildCommand || outputDir ? "provided" : pending,
       detail: buildCommand || outputDir
         ? `已提供构建：${buildCommand || "未提供"}；输出：${outputDir || "未提供"}；尚未在目标平台构建验证`
-        : "需要源平台实际构建命令和输出目录；不要用目标平台默认值代替",
+        : projectType === "api" ? "核实服务构建和启动命令、运行时与部署入口"
+          : "需要源平台实际构建命令和输出目录；不要用目标平台默认值代替",
     },
     {
       id: "env",
@@ -210,7 +197,8 @@ function precheckItems({ source, target, projectType, mode, buildCommand, output
       id: "target_support",
       label: "目标平台渲染支持",
       status: support === "supported" ? "inferred" : support === "unsupported" ? "blocked" : pending,
-      detail: support === "supported"
+      detail: target.type === "database-auth" ? "数据库与认证服务需单独规划，不能承接整个应用"
+        : support === "supported"
         ? `${target.name} 的矩阵声明支持 ${mode}；这是矩阵推断，仍需用目标预览验证`
         : support === "unsupported"
           ? `${target.name} 的矩阵未声明支持 ${mode}；不要直接迁移，先换平台或改用 Functions / Edge / Workers 并另行评估`
@@ -220,13 +208,13 @@ function precheckItems({ source, target, projectType, mode, buildCommand, output
       id: "verification",
       label: "目标预览验收",
       status: pending,
-      detail: "首页、关键内页、静态资源、404、重定向、HTTPS；如有 API / SSR，检查运行时兼容和环境变量键名",
+      detail: projectType === "api" ? API_CHECK : "首页、关键内页、静态资源、404、重定向、HTTPS；如有 API / SSR，检查运行时兼容和环境变量键名",
     },
     {
       id: "database",
       label: "数据库迁移",
-      status: ["ssr", "fullstack"].includes(projectType) ? pending : "not_applicable",
-      detail: ["ssr", "fullstack"].includes(projectType)
+      status: ["ssr", "fullstack", "api"].includes(projectType) ? pending : "not_applicable",
+      detail: ["ssr", "fullstack", "api"].includes(projectType)
         ? "如涉及数据库，必须单独备份、staging 导入、数量 / 校验和核对、冻结写入、用户确认；不与平台迁移混在一起"
         : "静态 / SPA 项目默认不迁数据库；如使用 Supabase 或外部 API，后端不随前端迁移",
     },
@@ -234,8 +222,8 @@ function precheckItems({ source, target, projectType, mode, buildCommand, output
 }
 
 function buildDualLive({ source, target, projectType, retainDays }) {
-  const importAction = IMPORT_ACTIONS[target.id] || "按目标平台官方 Git 集成或 CLI 导入同一仓库";
-  const runtimeCheck = ["ssr", "fullstack"].includes(projectType)
+  const importAction = target.steps === "specific" ? IMPORT_ACTIONS[target.matrix_id] : "按目标平台官方 Git 集成或 CLI 导入同一仓库";
+  const runtimeCheck = ["ssr", "fullstack", "api"].includes(projectType)
     ? "检查 SSR / API 运行时兼容、函数额度、环境变量键名和数据库连接"
     : "抽查深链、404 / SPA 回退、重定向和静态资源同一性";
   return [
@@ -254,7 +242,7 @@ function buildDualLive({ source, target, projectType, retainDays }) {
     {
       step: 3,
       title: "验收清单",
-      actions: ["首页、关键内页、静态资源、404、重定向、HTTPS", runtimeCheck],
+      actions: [projectType === "api" ? API_CHECK : "首页、关键内页、静态资源、404、重定向、HTTPS", runtimeCheck],
       gate: "验收通过后才进入域名切换；失败则停止迁移",
     },
     {
@@ -274,52 +262,52 @@ function buildDualLive({ source, target, projectType, retainDays }) {
 
 function buildTips({ source, target, support, projectType }) {
   const tips = [];
-  if (source.id === "github-pages" && target.id === "cloudflare-pages") {
+  if (source.matrix_id === "github-pages" && target.matrix_id === "cloudflare-pages") {
     tips.push("GitHub Pages → Cloudflare Pages：Dashboard → Workers & Pages → Create application → Pages → Import an existing Git repository；填写构建命令和输出目录；自定义域名在 Pages 项目 Custom domains 中绑定后再改 DNS。");
   }
-  if (source.id === "github-pages" && target.id === "vercel") {
+  if (source.matrix_id === "github-pages" && target.matrix_id === "vercel-hobby") {
     tips.push("GitHub Pages → Vercel：导入同一仓库，修正 GitHub Pages 需要的 base path；自定义域名按 Vercel 提示的 DNS 记录迁移；重定向放在 vercel.json。");
   }
-  if (source.id === "cloudflare-pages" && target.id === "cloudflare-workers") {
+  if (source.matrix_id === "cloudflare-pages" && target.matrix_id === "cloudflare-workers") {
     tips.push("Pages → Workers：Pages 的 _redirects / _headers 与 Workers Static Assets 不完全等价；重新核对 wrangler 配置、绑定、SSR 入口和自定义域名要求。");
   }
-  if (source.id === "cloudflare-workers" && target.id === "cloudflare-pages") {
+  if (source.matrix_id === "cloudflare-workers" && target.matrix_id === "cloudflare-pages") {
     tips.push("Workers → Pages：确认项目不再依赖 Workers 的 D1 / DO / Queues / Cron；Pages Functions 不能替代全部 Workers 能力。");
   }
-  if (source.id === "vercel" && target.id === "vercel-pro") {
+  if (source.matrix_id === "vercel-hobby" && target.matrix_id === "vercel-pro") {
     tips.push("Vercel Hobby → Pro：商业用途必须升级；确认计费、团队席位和 Functions 额度，不要把 Hobby 的非商业限制带到生产。");
   }
-  if (source.id === "vercel-pro" && target.id === "vercel") {
+  if (source.matrix_id === "vercel-pro" && target.matrix_id === "vercel-hobby") {
     tips.push("Vercel Pro → Hobby：确认项目确实是个人非商业；商业项目不要降级到 Hobby。");
   }
-  if (target.id === "netlify") {
+  if (target.matrix_id === "netlify-free") {
     tips.push("任意平台 → Netlify：在仓库根目录创建 netlify.toml 管理构建配置，不要只依赖面板设置；重定向和 headers 也写进配置。");
   }
-  if (target.id === "render") {
+  if (target.matrix_id === "render-free") {
     tips.push("任意平台 → Render：静态站免费；Web Service 15 分钟无流量休眠；如需常驻后端，提前告知冷启动和免费额度限制。");
   }
-  if (source.id === "vercel") {
+  if (source.matrix_id === "vercel-hobby") {
     tips.push("迁移出 Vercel：注意单仓库“源-部署分离”时自动 promote 可能异常；必要时重新导入仓库恢复自动更新。");
   }
-  if (source.id === "github-pages") {
+  if (source.matrix_id === "github-pages") {
     tips.push("迁移出 GitHub Pages：将 deploy branch 切换为 None 即可停止发布，但保留仓库和回滚能力。");
   }
-  if (target.id === "cloudflare-pages" && ["ssr", "fullstack"].includes(projectType)) {
+  if (target.matrix_id === "cloudflare-pages" && ["ssr", "fullstack", "api"].includes(projectType)) {
     tips.push("Cloudflare Pages 的 SSR / API 依赖 Pages Functions 或框架适配器；新 SSR 项目优先 Workers + vinext / OpenNext，不要把 Pages 当纯静态上传。");
   }
-  if (target.id === "cloudflare-workers" && ["ssr", "fullstack"].includes(projectType)) {
+  if (target.matrix_id === "cloudflare-workers" && ["ssr", "fullstack"].includes(projectType)) {
     tips.push("Cloudflare Workers 的 SSR 需要框架适配器 / OpenNext；不要复制 Pages Functions 配置，也不要把 Workers 当成 Pages 的别名。");
   }
-  if (target.id === "netlify" && ["ssr", "fullstack"].includes(projectType)) {
-    tips.push("Netlify 的 SSR 依赖 Functions / Edge；纯静态托管不适用，需另行评估运行时和额度。");
+  if (target.matrix_id === "netlify-free" && ["ssr", "fullstack", "api"].includes(projectType)) {
+    tips.push("Netlify 的 SSR / API 依赖 Functions / Edge；纯静态托管不适用，需另行评估运行时和额度。");
   }
-  if (support === "unsupported") {
+  if (support === "unsupported" && target.type !== "database-auth") {
     tips.push(`目标平台 ${target.name} 未声明支持 ${projectType}；请改用支持该模式的平台，或在目标平台用 Functions / Edge / Workers 承载并另行验证。`);
   }
   tips.push(`源平台 ${source.name}：${source.platform?.migration_notes?.exit || "停用前先导出环境变量键名、域名和配置，保留回滚能力"}`);
   tips.push(`目标平台 ${target.name}：base path ${target.platform?.migration_notes?.base_path || "按目标平台文档"}；重定向 ${target.platform?.migration_notes?.redirects || "按目标平台文档"}；响应头 ${target.platform?.migration_notes?.headers || "按目标平台文档"}`);
   tips.push(`目标自定义域名：${target.platform?.custom_domain?.notes || "按目标平台控制台提示绑定 CNAME / A / nameserver"}`);
-  if (target.id === "render") {
+  if (target.matrix_id === "render-free") {
     tips.push("Render 免费 Web Service 15 分钟无流量休眠；静态站免费；免费数据库的时长和容量限制以官方为准。");
   }
   return tips;
@@ -337,16 +325,16 @@ export function buildMigrationPlan({
   dnsProvider = null,
   retainDays = 7,
 }) {
-  if (typeof source !== "string" || !source || (!MIGRATION_PLATFORMS.includes(source) && !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(source))) {
+  if (typeof source !== "string" || !source || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(source)) {
     throw new UsageError(`--source 不是合法平台标识：${source}`);
   }
-  if (typeof target !== "string" || !target || (!MIGRATION_PLATFORMS.includes(target) && !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(target))) {
+  if (typeof target !== "string" || !target || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(target)) {
     throw new UsageError(`--target 不是合法平台标识：${target}`);
   }
   if (typeof projectType !== "string" || !PROJECT_TYPES.includes(projectType)) {
     throw new UsageError(`--project-type 只接受 ${PROJECT_TYPES.join(" / ")}`);
   }
-  if (source === target) throw new UsageError("--source 与 --target 相同，无需迁移");
+  if (matrixIdOf(source) === matrixIdOf(target)) throw new UsageError("--source 与 --target 相同，无需迁移");
   const sourceInfo = platformOf(matrix, source);
   const targetInfo = platformOf(matrix, target);
   const mode = MODE_BY_PROJECT_TYPE[projectType];
@@ -357,14 +345,16 @@ export function buildMigrationPlan({
   if (!matrix) warnings.push("平台矩阵不可用：已生成通用迁移计划，但目标平台能力需要人工核对。");
   if (!sourceInfo.known) warnings.push(`源平台 ${source} 未纳入矩阵：按通用步骤人工核对构建、重定向、headers 和平台特有能力。`);
   if (!targetInfo.known) warnings.push(`目标平台 ${target} 未纳入矩阵：按通用步骤人工核对渲染支持、域名和配置。`);
-  if (support === "unsupported") warnings.push(`目标平台 ${targetInfo.name} 未声明支持 ${projectType}；不要直接迁移。`);
-  if (targetInfo.id === "netlify" && ["ssr", "fullstack"].includes(projectType)) {
-    warnings.push("Netlify 的 SSR 依赖 Functions / Edge，纯静态托管不适用；需另行评估。");
+  if (targetInfo.known && targetInfo.steps === "generic") warnings.push(`${targetInfo.name} 已收录，只有通用迁移步骤，需另核对目标平台操作。`);
+  if (targetInfo.type === "database-auth") warnings.push("数据库服务需单独规划，不能作为通用应用运行时。");
+  if (support === "unsupported" && targetInfo.type !== "database-auth") warnings.push(`目标平台 ${targetInfo.name} 未声明支持 ${projectType}；不要直接迁移。`);
+  if (targetInfo.matrix_id === "netlify-free" && ["ssr", "fullstack", "api"].includes(projectType)) {
+    warnings.push("Netlify 的 SSR / API 依赖 Functions / Edge，纯静态托管不适用；需另行评估。");
   }
-  if (targetInfo.id === "cloudflare-pages" && ["ssr", "fullstack"].includes(projectType)) {
-    warnings.push("Cloudflare Pages 的 SSR 依赖 Functions / 适配器；新 SSR 项目优先 Workers。");
+  if (targetInfo.matrix_id === "cloudflare-pages" && ["ssr", "fullstack", "api"].includes(projectType)) {
+    warnings.push("Cloudflare Pages 的 SSR / API 依赖 Functions / 适配器；新 SSR 项目优先 Workers。");
   }
-  if (["ssr", "fullstack"].includes(projectType)) {
+  if (["ssr", "fullstack", "api"].includes(projectType)) {
     warnings.push("如涉及数据库，必须单独备份、staging 导入、冻结写入和用户确认；不要与平台迁移混在一起。");
   }
   warnings.push("DNS 切换和自定义域名绑定必须用户确认；本脚本不执行任何 DNS、部署或数据库操作。");
@@ -384,7 +374,8 @@ export function buildMigrationPlan({
   });
   const questions = [];
   if (!buildCommand) questions.push("源平台实际构建命令是什么？");
-  if (!outputDir) questions.push("构建输出目录是什么？");
+  if (projectType === "api") questions.push("需要验证哪些 API 路径、预期响应和认证流程？");
+  else if (!outputDir) questions.push("构建输出目录是什么？");
   if (!envKeys.length) questions.push("需要迁移哪些环境变量键名？只提供键名，不要提供值。");
   if (!domain) questions.push("是否绑定自定义域名？当前 DNS 提供商和 TTL 是多少？");
   if (support === "unsupported") questions.push("是否改用支持该渲染模式的平台，或在目标平台用 Functions / Edge / Workers 承载？");
@@ -397,8 +388,8 @@ export function buildMigrationPlan({
   const plan = {
     schemaVersion: SCHEMA_VERSION,
     generatedAt: new Date().toISOString(),
-    source: { id: sourceInfo.id, name: sourceInfo.name, known: sourceInfo.known, type: sourceInfo.type },
-    target: { id: targetInfo.id, name: targetInfo.name, known: targetInfo.known, type: targetInfo.type },
+    source: describePlatform(sourceInfo),
+    target: describePlatform(targetInfo),
     project_type: projectType,
     verification_mode: mode,
     status,
@@ -452,6 +443,7 @@ export function renderMigrationReport(plan) {
 | 项目类型 | ${plan.project_type} |
 | 验收模式 | ${plan.verification_mode} |
 | 当前状态 | ${plan.status} |
+| 目标步骤 | ${plan.target.steps === "specific" ? "平台专用" : "通用步骤，需核对平台操作"} |
 | 源地址 / 目标预览地址 | {{source_url}} / {{target_preview_url}} |
 | 迁移方式 | {{Git 集成 / CLI / 控制台导入}} |
 | 迁移日期 | {{YYYY-MM-DD}} |
@@ -468,10 +460,10 @@ ${precheckRows}
 
 | 检查 | 结果 | 证据 |
 |---|---|---|
-| 首页 | {{通过 / 失败 / 未验证}} | {{GET / -> 状态码、标题}} |
+${plan.project_type === "api" ? "| 接口 / 认证 | {{通过 / 失败 / 未验证}} | {{路径、响应结构、授权结果}} |" : `| 首页 | {{通过 / 失败 / 未验证}} | {{GET / -> 状态码、标题}} |
 | 关键内页 | {{通过 / 失败 / 未验证}} | {{...}} |
 | 静态资源 | {{通过 / 失败 / 未验证}} | {{检查数量、哈希同一性}} |
-| 404 / SPA 回退 | {{通过 / 失败 / 未验证}} | {{模式与状态码}} |
+| 404 / SPA 回退 | {{通过 / 失败 / 未验证}} | {{模式与状态码}} |`}
 | 重定向 | {{通过 / 失败 / 未验证}} | {{路径与目标}} |
 | HTTPS | {{通过 / 失败 / 未验证}} | {{签发者、到期时间}} |
 | API / SSR | {{通过 / 失败 / 未验证}} | {{接口、JSON、数据库 / 登录另测}} |
@@ -566,7 +558,7 @@ function main() {
   try {
     const opts = parseArgs(process.argv.slice(2));
     if (opts.help) {
-      console.log(`用法：node scripts/migration-plan.mjs --source <${MIGRATION_PLATFORMS.join("|")}> --target <${MIGRATION_PLATFORMS.join("|")}> --project-type <${PROJECT_TYPES.join("|")}> [--build-command <命令>] [--output-dir <目录>] [--env-keys "A,B"] [--domain <域名>] [--dns-provider <提供商>] [--retain-days 7] [--human] [--report]`);
+      console.log(`用法：node scripts/migration-plan.mjs --source <矩阵 ID 或 vercel|netlify|render> --target <矩阵 ID 或 vercel|netlify|render> --project-type <${PROJECT_TYPES.join("|")}> [--build-command <命令>] [--output-dir <目录>] [--env-keys "A,B"] [--domain <域名>] [--dns-provider <提供商>] [--retain-days 7] [--human] [--report]`);
       console.log("只读、不上传、不写项目文件、不访问网络；不执行 DNS、部署或数据库操作。");
       return 0;
     }
